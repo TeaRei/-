@@ -1,0 +1,70 @@
+"""Толкование через ProxyAPI (OpenAI-совместимый API)."""
+import asyncio
+import json
+import logging
+import re
+import urllib.error
+import urllib.request
+
+from .config import ROOT
+from .deck import DECK, SPREADS
+
+log = logging.getLogger("tarot.llm")
+
+
+class LLMError(Exception):
+    pass
+
+
+def build_messages(reading: dict) -> list:
+    cards = "\n".join(
+        f"[{i}] {c['position']}: {DECK[c['id']]['name']}, {'перевёрнутая' if c['reversed'] else 'прямая'}"
+        for i, c in enumerate(reading["cards"], 1))
+    question = reading["question"] or "вопроса нет, это карта дня"
+    return [
+        {"role": "system", "content": (ROOT / "prompt.txt").read_text(encoding="utf-8")},
+        {"role": "user", "content": f"Расклад: {SPREADS[reading['spread']]['title']}\n"
+                                    f"Вопрос: {question}\nКарты:\n{cards}"},
+    ]
+
+
+def _post(url: str, key: str, body: dict) -> str:
+    req = urllib.request.Request(
+        url + "/chat/completions", data=json.dumps(body).encode(),
+        headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"})
+    try:
+        with urllib.request.urlopen(req, timeout=90) as r:
+            text = json.load(r)["choices"][0]["message"]["content"]
+    except urllib.error.HTTPError as e:
+        raise LLMError(f"HTTP {e.code}: {e.read()[:300]!r}") from e
+    except (OSError, ValueError, KeyError, IndexError, TypeError) as e:
+        raise LLMError(repr(e)) from e
+    if not text or not text.strip():
+        raise LLMError("пустой ответ")
+    return text.strip()
+
+
+async def interpret(cfg, reading: dict) -> str:
+    if cfg.dev and not cfg.ai_key:
+        await asyncio.sleep(1.5)
+        lines = [f"[{i}] {DECK[c['id']]['name']}. Здесь будет толкование от нейросети."
+                 for i, c in enumerate(reading["cards"], 1)]
+        return "\n".join(lines) + "\n[ИТОГ] Это режим просмотра. Впиши AI_API_KEY в .env, и появится настоящий текст."
+    body = {"model": cfg.ai_model, "messages": build_messages(reading)}
+    for attempt in (1, 2):
+        try:
+            return await asyncio.to_thread(_post, cfg.ai_url, cfg.ai_key, body)
+        except LLMError as e:
+            log.warning("Нейросеть не ответила (попытка %s): %s", attempt, e)
+            if attempt == 2:
+                raise
+            await asyncio.sleep(1)
+
+
+def split_sections(text: str, n: int) -> dict:
+    """Делит ответ на тексты по картам и итог. Если формат нарушен, всё уходит в итог."""
+    parts = re.split(r"^\s*\[(\d+|ИТОГ)\]\s*", text, flags=re.M)
+    found = {parts[i]: parts[i + 1].strip() for i in range(1, len(parts) - 1, 2)}
+    if "ИТОГ" not in found:
+        return {"cards": [""] * n, "summary": re.sub(r"\[(\d+|ИТОГ)\]\s*", "", text).strip()}
+    return {"cards": [found.get(str(i), "") for i in range(1, n + 1)], "summary": found["ИТОГ"]}

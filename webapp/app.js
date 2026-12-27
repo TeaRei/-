@@ -1,0 +1,334 @@
+'use strict';
+const tg = window.Telegram?.WebApp;
+const inTg = !!tg?.initData;
+const $app = document.getElementById('app');
+const calm = matchMedia('(prefers-reduced-motion: reduce)').matches;
+const sleep = ms => new Promise(r => setTimeout(r, calm ? Math.min(ms, 60) : ms));
+let S;                                   // данные с сервера: me, deck, spreads, images, scene
+let draft = { spread: 'three', question: '' };
+let screenId = 0;                        // растёт при смене экрана, чтобы старая анимация не рисовала в новый
+
+const HINTS = ['Что сейчас важно для меня понять?', 'Как наладить отношения с близким человеком?', 'Стоит ли менять работу?'];
+
+/* ---------- мелочи ---------- */
+// h('div.a.b', {onclick}, дети...). Текст всегда вставляется как текст, не как разметка
+function h(sel, props, ...kids) {
+  const [tag, ...cls] = sel.split('.');
+  const el = document.createElement(tag || 'div');
+  if (cls.length) el.className = cls.join(' ');
+  for (const [k, v] of Object.entries(props || {})) k in el ? (el[k] = v) : el.setAttribute(k, v);
+  el.append(...kids.flat().filter(k => k != null && k !== false));
+  return el;
+}
+async function api(path, body) {
+  if (window.TAROT_MOCK) return window.TAROT_MOCK(path, body);
+  let r;
+  try {
+    r = await fetch('/api' + path, {
+      method: body ? 'POST' : 'GET', body: body && JSON.stringify(body),
+      headers: { 'X-Init-Data': tg?.initData || '', ...(body && { 'Content-Type': 'application/json' }) },
+    });
+  } catch { throw { code: 'net', message: 'Нет связи. Проверь интернет и попробуй ещё раз.' }; }
+  const data = await r.json().catch(() => null);
+  if (!r.ok) throw data?.detail?.message ? data.detail : { code: 'server', message: 'Сервер не ответил. Попробуй ещё раз.' };
+  return data;
+}
+let toastT;
+function toast(text) {
+  const t = document.getElementById('toast');
+  t.textContent = text; t.classList.add('on');
+  clearTimeout(toastT); toastT = setTimeout(() => t.classList.remove('on'), 3200);
+}
+const buzz = kind => { if (inTg && tg.isVersionAtLeast('6.1')) tg.HapticFeedback.impactOccurred(kind); };
+const nameOf = c => S.deck[c.id].name + (c.reversed ? ', перевёрнутая' : '');
+
+/* ---------- карта ---------- */
+function side(cls, src, svg) {
+  const el = h('div.side.' + cls);
+  if (src) el.append(h('img', { src, alt: '', onerror() { el.innerHTML = svg; } }));
+  else el.innerHTML = svg;
+  return el;
+}
+function card(c, open = false) {
+  const el = h('div.card', null, h('div.in', null,
+    side('back', S.images.back, Cards.back),
+    c && side('front', S.images[c.id], Cards.face(S.deck[c.id]))));
+  el.classList.toggle('open', open);
+  el.classList.toggle('rev', !!c?.reversed);
+  return el;
+}
+function zoom(c) {
+  const d = document.getElementById('zoom');
+  d.replaceChildren(card(c, true), h('h2', null, nameOf(c)));
+  d.onclick = () => d.close();
+  d.showModal();
+}
+const mini = id => h(`div.mini.n${S.spreads[id].positions.length}.${id}`, null, S.spreads[id].positions.map(() => h('i')));
+
+/* ---------- экраны ---------- */
+function show(back, ...kids) {
+  screenId++;
+  $app.replaceChildren(...kids.filter(Boolean));
+  scrollTo(0, 0);
+  if (inTg && tg.isVersionAtLeast('6.1')) {
+    tg.BackButton.offClick(show.back); show.back = back || (() => {});
+    if (back) { tg.BackButton.onClick(back); tg.BackButton.show(); } else tg.BackButton.hide();
+  }
+  return screenId;
+}
+const top_ = (back, ...right) => h('div.top', null,
+  back && !inTg && h('button.link', { onclick: back }, 'Назад'), h('span.grow'), right);
+
+function home() {
+  const { me } = S;
+  const major = Object.keys(S.deck).filter(k => k.startsWith('major'));
+  const faces = [18, 17, 19].map(i => ({ id: major[i] }));
+  const fan = [null, faces[0], faces[1], faces[2], null].map((c, i) => {
+    const el = card(c, !!c); el.style.setProperty('--i', i - 2); el.style.zIndex = 5 - Math.abs(i - 2); return el;
+  });
+  const status = me.credits ? `Доступно раскладов: ${me.credits + (me.free ? 1 : 0)}`
+    : me.free ? 'Сегодня один расклад бесплатно' : `Бесплатный вернётся в полночь по Москве. Сейчас ${me.price} ⭐`;
+  show(null,
+    top_(null, me.admin && h('button.link', { onclick: admin }, 'Админка'), h('button.link', { onclick: history_ }, 'Мои расклады')),
+    h('div.fan', { ariaHidden: 'true' }, fan),
+    h('div.hello', null, h('h1', null, 'Что я умею'), h('p', null, 'Задай вопрос, вытяни карты и получи толкование под свою ситуацию.')),
+    h('div.spreads', null, Object.entries(S.spreads).map(([id, s]) =>
+      h('button.spread', { onclick: () => { draft.spread = id; ask(); } }, mini(id),
+        h('div', null, h('h3', null, s.title), h('p', null, s.about))))),
+    h('div.facts', null,
+      h('div', null, h('h3', null, 'Один расклад в день бесплатно'), h('p', null, `Каждый следующий стоит ${me.price} ⭐. Купленный расклад не сгорает.`)),
+      h('div', null, h('h3', null, 'Карты выбирает случай'), h('p', null, 'Колода из 78 карт перемешивается заново перед каждым раскладом. Нейросеть только толкует то, что выпало.')),
+      h('p.small', null, 'Расклады носят развлекательный характер и не заменяют консультацию специалиста.')),
+    h('div.dock', null, h('p.small.dim', { style: 'text-align:center;margin-bottom:8px' }, status),
+      h('button.gold', { onclick: ask }, 'Сделать расклад')));
+}
+
+function ask() {
+  const canGo = S.me.free || S.me.credits > 0;
+  const field = h('textarea', { id: 'question', maxLength: 500, value: draft.question, placeholder: 'Например: что ждёт меня на новой работе?',
+    oninput: e => { draft.question = e.target.value; } });
+  const qBox = h('div', null, h('label', { htmlFor: 'question' }, 'Твой вопрос'), field,
+    h('div.hints', null, HINTS.map(t => h('button', { onclick: () => { field.value = draft.question = t; } }, t))));
+  const about = h('p.dim');
+  const go = h('button.gold', { onclick: () => start(go) }, canGo ? 'Сделать расклад' : `Сделать расклад за ${S.me.price} ⭐`);
+  const buttons = Object.entries(S.spreads).map(([id, s]) => h('button', { onclick: () => { draft.spread = id; sync(); } }, mini(id), s.title));
+  function sync() {
+    Object.keys(S.spreads).forEach((id, i) => buttons[i].setAttribute('aria-pressed', id === draft.spread));
+    about.textContent = S.spreads[draft.spread].about;
+    qBox.hidden = !S.spreads[draft.spread].question;
+  }
+  sync();
+  show(home, top_(home), h('h1', null, 'Новый расклад'), h('div.pick', null, buttons), about, h('div', { style: 'height:20px' }), qBox, h('div.dock', null,
+    !canGo && h('p.small.dim', { style: 'text-align:center;margin-bottom:8px' }, 'Оплачивая, ты принимаешь условия. Они в боте по команде /terms'), go));
+}
+
+async function start(btn) {
+  const s = S.spreads[draft.spread];
+  if (s.question && draft.question.trim().length < 3) {
+    toast('Напиши вопрос, хотя бы пару слов.');
+    return document.getElementById('question').focus();
+  }
+  btn.disabled = true;
+  try {
+    let r;
+    try { r = await create(); }
+    catch (e) {
+      if (e.code !== 'payment') throw e;
+      if (!await pay()) return;
+      r = await create();
+    }
+    draft.question = '';
+    reading(r, true);
+  } catch (e) { toast(e.message || 'Что-то пошло не так. Попробуй ещё раз.'); console.error(e); }
+  finally {
+    btn.disabled = false;
+    api('/me').then(me => {
+      S.me = me;
+      if (btn.isConnected) btn.textContent = me.free || me.credits ? 'Сделать расклад' : `Сделать расклад за ${me.price} ⭐`;
+    }).catch(() => {});
+  }
+}
+const create = () => api('/readings', { spread: draft.spread, question: S.spreads[draft.spread].question ? draft.question : '' });
+
+// Открывает счёт в Stars и ждёт, пока бот зачислит оплату
+async function pay() {
+  const had = S.me.credits;
+  const { link } = await api('/invoice', {});
+  if (link) {
+    const status = await new Promise(res => tg.openInvoice(link, res));
+    if (status === 'cancelled') return false;
+    if (status === 'failed') throw { message: 'Оплата не прошла, звёзды не списаны.' };
+  }
+  for (let i = 0; i < 15; i++) {
+    S.me = await api('/me');
+    if (S.me.credits > had) return true;
+    await new Promise(r => setTimeout(r, 1000));
+  }
+  throw { message: 'Оплата ещё обрабатывается. Расклад появится на главном экране через минуту.' };
+}
+
+/* ---------- стол ---------- */
+function slots(n) {
+  if (n === 1) return [[50, 118, 196]];
+  if (n === 3) return [[18.5, 190, 112], [50, 190, 112], [81.5, 190, 112]];
+  return [[20, 96, 104], [50, 96, 104], [80, 96, 104], [35, 272, 104], [65, 272, 104]];
+}
+// Готовое видео с руками из assets/video/hands.mp4. Нет видео или оно не запустилось: тасуем рисованную колоду
+async function handsVideo(stage) {
+  const { video, deal_at = 2.2 } = S.scene;
+  if (!video || calm) return false;
+  const v = h('video', { src: video, muted: true, playsInline: true, preload: 'auto' });
+  v.setAttribute('playsinline', '');
+  stage.prepend(v);
+  const ok = await Promise.race([
+    (async () => { await v.play(); while (v.currentTime < deal_at && !v.ended) await sleep(50); return true; })().catch(() => false),
+    sleep(deal_at * 1000 + 6000).then(() => false)]);
+  if (!ok) v.remove();
+  return ok;
+}
+async function reading(r, animate) {
+  const n = r.cards.length;
+  const cards = r.cards.map((c, i) => {
+    const el = card(c, !animate), [x, y, w] = slots(n)[i];
+    el.style.cssText = `--x:${x}%;--y:${y}px;--w:${n === 1 ? w + 'px' : `min(${w}px,29vw)`}`;
+    el.classList.toggle('wait0', animate);
+    el.role = 'button'; el.tabIndex = 0; el.ariaLabel = nameOf(c);
+    el.onclick = () => el.classList.contains('open') && zoom(c);
+    el.onkeydown = e => e.key === 'Enter' && el.onclick();
+    return el;
+  });
+  const stage = h('div.stage', null, cards);
+  const { from_x = 50, from_y = 20, deal_step = .45 } = S.scene;
+  stage.style.setProperty('--fx', from_x + '%');
+  stage.style.setProperty('--fy', from_y + '%');
+  const [up, cut] = { 1: [96, 100], 3: [166, 236], 5: [72, 72] }[n];   // насколько поднять карты и укоротить стол
+  stage.style.setProperty('--up', up + 'px');
+  stage.style.setProperty('--cut', cut + 'px');
+  const out = h('div.reading');
+  const id = show(animate ? home : history_, top_(animate ? home : history_),
+    h('p.asked', null, r.question || S.spreads[r.spread].title), stage, out);
+
+  // Толкование запрашиваем сразу: пока идёт анимация, нейросеть уже пишет
+  const text = r.result ? Promise.resolve(r) : api(`/readings/${r.id}/interpret`, {});
+  text.catch(() => {});
+  if (animate) {
+    if (!await handsVideo(stage)) {
+      const deck = h('div.deck', null, Array.from({ length: 6 }, () => card(null)));
+      stage.prepend(deck);
+      await sleep(1900);
+    }
+    for (const el of cards) { el.classList.remove('wait0'); buzz('light'); await sleep(deal_step * 1000); }
+    await sleep(450);
+    stage.classList.add('done');
+    for (const el of cards) { el.classList.add('open'); buzz('medium'); await sleep(420); }
+    await sleep(500);
+  } else stage.classList.add('done');
+  if (id === screenId) fill(out, r, text, id);
+}
+async function fill(out, r, text, id) {
+  out.replaceChildren(h('p.think', null, 'Читаю карты…'));
+  try {
+    const { result } = await text;
+    if (id !== screenId) return;
+    out.replaceChildren(
+      ...r.cards.map((c, i) => h('div', null, h('span.pos', null, S.spreads[r.spread].positions[i]), h('h3', null, nameOf(c)),
+        result.cards[i] && h('p', null, result.cards[i]))),
+      h('div.total', null, h('h2', null, 'Общий смысл'), h('p', null, result.summary)),
+      h('button.gold', { onclick: ask }, 'Новый расклад'));
+  } catch (e) {
+    if (id !== screenId) return;
+    out.replaceChildren(h('div.fail', null, h('p', null, e.message || 'Толкование не пришло.'),
+      h('button.line', { onclick: () => fill(out, r, api(`/readings/${r.id}/interpret`, {}), id) }, 'Получить толкование')));
+  }
+}
+
+/* ---------- история ---------- */
+async function history_() {
+  const list = h('div.list'), more = h('button.line', { hidden: true, onclick: () => load() }, 'Показать ещё');
+  const id = show(home, top_(home), h('h1', null, 'Мои расклады'), list, more);
+  let last = 0;
+  async function load() {
+    try {
+      const rows = await api('/readings?before=' + last);
+      if (id !== screenId) return;
+      if (!rows.length && !last) return list.replaceChildren(h('div.empty', null, h('p.dim', null, 'Здесь появятся твои расклады.'), h('button.gold', { onclick: ask }, 'Сделать расклад')));
+      list.append(...rows.map(r => h('button.item', { onclick: () => reading(r, false) },
+        h('div.thumbs', null, r.cards.slice(0, 5).map(c => card(c, true))),
+        h('div', null, h('b', null, r.question || S.spreads[r.spread].title),
+          h('span.small.dim', null, new Date(r.created).toLocaleDateString('ru', { day: 'numeric', month: 'long' }), r.question ? ', ' + S.spreads[r.spread].title.toLowerCase() : '')))));
+      last = rows.at(-1)?.id || last;
+      more.hidden = rows.length < 20;
+    } catch (e) { toast(e.message); more.hidden = false; }
+  }
+  load();
+}
+
+/* ---------- админка ---------- */
+async function admin() {
+  const id = show(home, top_(home), h('p.wait', null, 'Загружаю…'));
+  let st;
+  try { st = await api('/admin/stats'); } catch (e) { toast(e.message); return home(); }
+  if (id !== screenId) return;
+  const num = (v, t) => h('div', null, h('b', null, v.toLocaleString('ru')), h('span.small.dim', null, t));
+  const price = h('input', { id: 'price', type: 'number', min: 1, max: 10000, value: st.price, inputMode: 'numeric' });
+  const savePrice = async () => {
+    const v = Number(price.value);
+    if (!Number.isInteger(v) || v < 1 || v > 10000) return toast('Цена от 1 до 10 000 звёзд, целым числом.');
+    try { S.me.price = (await api('/admin/price', { price: v })).price; toast(`Цена сохранена: ${v} ⭐`); } catch (e) { toast(e.message); }
+  };
+  const people = h('div'), more = h('button.line', { hidden: true, onclick: () => find(true) }, 'Показать ещё');
+  let t, offset = 0, seq = 0;
+  const q = h('input', { id: 'find', type: 'search', placeholder: 'Имя, @username или ID', ariaLabel: 'Найти пользователя',
+    oninput: () => { clearTimeout(t); t = setTimeout(find, 300); } });
+  async function find(next) {
+    if (next !== true) offset = 0;
+    const my = ++seq;
+    try {
+      const rows = await api(`/admin/users?q=${encodeURIComponent(q.value)}&offset=${offset}`);
+      if (my !== seq) return;
+      if (!offset) people.replaceChildren(...(rows.length ? [] : [h('p.dim', { style: 'padding:14px 0' }, 'Никого не нашлось.')]));
+      people.append(...rows.map(person));
+      offset += rows.length; more.hidden = rows.length < 30;
+    } catch (e) { toast(e.message); }
+  }
+  function person(u) {
+    const info = h('span.small.dim'), draw = () => { info.textContent = `Раскладов: ${u.readings}. Потрачено: ${u.stars} ⭐. На счету: ${u.credits}`; };
+    draw();
+    const give = h('button.line', { onclick: async () => {
+      give.disabled = true;
+      try { u.credits = (await api('/admin/grant', { user_id: u.id, amount: 1 })).credits; draw(); toast('Расклад выдан'); } catch (e) { toast(e.message); }
+      give.disabled = false;
+    } }, 'Выдать расклад');
+    return h('div.person', null, h('div', null, h('div', null, u.name || u.id, u.username ? ` @${u.username}` : ''), info), give);
+  }
+  show(home, top_(home), h('h1', null, 'Админка'),
+    h('div.nums', null, num(st.stars, 'Звёзды за всё время'), num(st.stars_today, 'Звёзды сегодня'), num(st.payments, 'Оплаты'), num(st.readings, `Расклады, сегодня ${st.readings_today}`),
+      num(st.users, `Пользователи, сегодня ${st.users_today}`), num(st.images, `Картинки карт из 78. Видео с руками: ${st.video ? 'есть' : 'нет'}`)),
+    h('div.panel', null, h('label', { htmlFor: 'price' }, 'Цена расклада в звёздах'), h('div.row', null, price, h('button.line', { onclick: savePrice }, 'Сохранить'))),
+    h('h2', { style: 'margin-bottom:12px' }, 'Пользователи'), q, people, more);
+  find();
+}
+
+/* ---------- запуск ---------- */
+(function sky() {
+  const el = document.getElementById('sky');
+  for (let i = 0; i < 46; i++) {
+    const s = Math.random() < .15 ? 3 : 1 + Math.random();
+    el.append(h('i', { style: `left:${Math.random() * 100}%;top:${Math.random() * 100}%;width:${s}px;height:${s}px;opacity:${.3 + Math.random() * .6};animation-delay:-${Math.random() * 5}s;animation-duration:${3 + Math.random() * 5}s` }));
+  }
+})();
+async function boot() {
+  if (inTg) {
+    tg.ready(); tg.expand();
+    if (tg.isVersionAtLeast('6.1')) { tg.setHeaderColor('#2a1148'); tg.setBackgroundColor('#160828'); }
+    if (tg.isVersionAtLeast('7.7')) tg.disableVerticalSwipes();
+  }
+  try {
+    S = await api('/boot');
+    new URLSearchParams(location.search).get('screen') === 'admin' && S.me.admin ? admin() : home();
+  } catch (e) {
+    $app.replaceChildren(h('div.empty', null, h('p', null, e.message || 'Не получилось загрузиться.'), h('button.gold', { onclick: boot }, 'Попробовать ещё раз')));
+    console.error(e);
+  }
+}
+boot();

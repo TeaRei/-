@@ -1,0 +1,20 @@
+services:
+  bot:
+    build: .
+    env_file: .env
+    environment:
+      HOST: 0.0.0.0
+    volumes:
+      - ./data:/srv/data
+      - ./assets:/srv/assets
+      - ./prompt.txt:/srv/prompt.txt
+    restart: always
+  caddy:            # сам получает https-сертификат для домена
+    image: caddy:2
+    ports: ["80:80", "443:443"]
+    command: caddy reverse-proxy --from ${WEBAPP_URL} --to bot:8080
+    volumes:
+      - caddy:/data
+    restart: always
+volumes:
+  caddy:
