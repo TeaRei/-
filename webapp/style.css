@@ -41,7 +41,7 @@ button { cursor: pointer; border: 0; background: none; }
 .card { position: relative; aspect-ratio: 2/3; border-radius: 7%/4.7%; perspective: 900px; }
 .card .in { position: absolute; inset: 0; transform-style: preserve-3d; transition: transform .8s cubic-bezier(.3, .1, .2, 1); }
 .card .side { position: absolute; inset: 0; border-radius: inherit; overflow: hidden; backface-visibility: hidden;
-  -webkit-backface-visibility: hidden; border: 1.5px solid var(--gold); background: var(--plum); box-shadow: 0 8px 22px #0b031899; }
+  -webkit-backface-visibility: hidden; background: #150a2c; box-shadow: 0 0 0 1px #5f3a92, 0 8px 22px #0b0318b3; }
 .card .in, .card .side { border-radius: 8px; }
 .card .front { transform: rotateY(180deg); }
 .card.open .in { transform: rotateY(180deg); }
@@ -111,7 +111,7 @@ textarea:focus-visible, input:focus-visible { outline-offset: 0; }
 /* История и админка */
 .list { display: grid; margin-top: 14px; }
 .item { display: grid; grid-template-columns: auto 1fr; gap: 14px; align-items: center; width: 100%; text-align: left; padding: 14px 0; border-bottom: 1px solid #46276f; }
-.item .thumbs { display: flex; width: 74px; } .item .thumbs .card { width: 34px; flex: none; margin-right: -24px; } .item .thumbs .card .side { border-width: 1px; border-radius: 4px; box-shadow: none; }
+.item .thumbs { display: flex; width: 74px; } .item .thumbs .card { width: 34px; flex: none; margin-right: -24px; } .item .thumbs .card .side { border-radius: 4px; box-shadow: 0 0 0 1px #5f3a92; }
 .item b { display: block; font-weight: 500; overflow: hidden; text-overflow: ellipsis; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
 .empty { text-align: center; padding: 12vh 0 0; display: grid; gap: 14px; }
 .nums { display: grid; grid-template-columns: 1fr 1fr; gap: 18px 14px; margin: 18px 0 28px; }
@@ -140,3 +140,18 @@ textarea:focus-visible, input:focus-visible { outline-offset: 0; }
 .panel tbody tr { border-top: 1px solid #46276f; }
 .panel p + p { margin-top: 6px; }
 .pair { display: grid; grid-template-columns: 1fr 1fr; gap: 6px 10px; }
+
+/* Голографическая фольга. Рисунок белый на чёрном: .shine красит белые линии, .tint превращает чёрное в тёмно-фиолетовое.
+   Двигается только transform, поэтому перелив не нагружает телефон */
+.foil { position: absolute; inset: 0; overflow: hidden; border-radius: inherit; isolation: isolate; }
+.foil i { position: absolute; pointer-events: none; }
+.foil .shine { inset: -60% -160%; mix-blend-mode: multiply; transform: translate3d(-14%, -6%, 0);
+  background: repeating-linear-gradient(118deg, #ffd98a 0, #ff9ec4 7%, #c48bff 14%, #7f9bff 21%, #6fe3ff 28%, #8dffd2 34%, #fff 38%, #f6e2ae 42%, #ffd98a 48%); }
+.foil .tint { inset: 0; background: #1a0d36; mix-blend-mode: lighten; }
+.foil.photo .shine { mix-blend-mode: soft-light; opacity: .55; }
+@keyframes foil { to { transform: translate3d(14%, 6%, 0); } }
+.fan .card .shine, .stage > .card .shine, #zoom .shine { animation: foil 9s ease-in-out infinite alternate; }
+/* Невидимая сторона карты не анимируется */
+.card.open .back .shine, .card:not(.open) .front .shine { animation: none !important; }
+.card:nth-child(2) .shine { animation-delay: -3s !important; } .card:nth-child(3) .shine { animation-delay: -6s !important; }
+.card:nth-child(4) .shine { animation-delay: -1.5s !important; } .card:nth-child(5) .shine { animation-delay: -4.5s !important; }

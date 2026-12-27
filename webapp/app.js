@@ -44,9 +44,10 @@ const nameOf = c => S.deck[c.id].name + (c.reversed ? ', перевёрнута�
 
 /* ---------- карта ---------- */
 function side(cls, src, svg) {
+  // .foil: рисунок, поверх него бегущий перелив цвета
+  const drawn = () => { const f = h('div.foil'); f.innerHTML = svg + '<i class="shine"></i><i class="tint"></i>'; return f; };
   const el = h('div.side.' + cls);
-  if (src) el.append(h('img', { src, alt: '', onerror() { el.innerHTML = svg; } }));
-  else el.innerHTML = svg;
+  el.append(src ? h('div.foil.photo', null, h('img', { src, alt: '', onerror() { el.replaceChildren(drawn()); } }), h('i.shine')) : drawn());
   return el;
 }
 function card(c, open = false) {

@@ -96,7 +96,7 @@ def card_image(card: dict, width: int) -> Image.Image:
     if card["reversed"]:
         base = base.rotate(180)
     radius = width // 18
-    ImageDraw.Draw(base).rounded_rectangle((0, 0, box[0] - 1, box[1] - 1), radius, outline=GOLD, width=4)
+    ImageDraw.Draw(base).rounded_rectangle((0, 0, box[0] - 1, box[1] - 1), radius, outline="#7a55ad", width=3)
     mask = Image.new("L", box, 0)
     ImageDraw.Draw(mask).rounded_rectangle((0, 0, box[0] - 1, box[1] - 1), radius, fill=255)
     base.putalpha(mask)
@@ -150,8 +150,8 @@ def render(reading: dict, bot_name: str) -> bytes:
 def cached(folder, reading: dict, bot_name: str):
     """Готовый файл по номеру расклада. Перерисовывается, только если картинку карты заменили."""
     path = folder / f"{reading['id']}.jpg"
-    arts = [f for f in (art_file(c["id"]) for c in reading["cards"]) if f]
-    if not path.exists() or any(f.stat().st_mtime > path.stat().st_mtime for f in arts):
+    arts = [art_file(c["id"]) or FALLBACK / f"{c['id']}.webp" for c in reading["cards"]]
+    if not path.exists() or any(f.exists() and f.stat().st_mtime > path.stat().st_mtime for f in arts):
         folder.mkdir(parents=True, exist_ok=True)
         tmp = path.with_suffix(".tmp")
         tmp.write_bytes(render(reading, bot_name))
