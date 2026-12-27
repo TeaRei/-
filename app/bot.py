@@ -87,10 +87,13 @@ async def send_post(bot: Bot, chat, image: bytes, caption: str) -> int:
 async def post_problem(bot: Bot, channel: str):
     """Почему бот не сможет писать в канал. None, если всё в порядке."""
     try:
+        chat = await bot.get_chat(chat_id=channel)
         me = await bot.get_chat_member(chat_id=channel, user_id=bot.id)
     except Exception as e:
-        log.warning("Канал %s недоступен боту: %s", channel, e)
-        return "Бот не видит этот канал. Проверь имя и добавь бота в админы канала."
+        log.warning("%s недоступен боту: %s", channel, e)
+        return "Бот не видит этот канал или группу. Проверь имя и добавь туда бота админом."
+    if chat.type != "channel":  # в группе хватает того, что бот в ней состоит
+        return None if me.status in ("administrator", "member") else "Добавь бота в группу, лучше сразу админом."
     if me.status != "administrator" or not getattr(me, "can_post_messages", False):
         return "Сделай бота админом канала с правом публиковать сообщения."
     return None

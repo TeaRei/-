@@ -12,14 +12,16 @@ from PIL import Image
 from app import db as dbm
 from app import llm, posts, share
 
-CHOICE = "[1] Первое.\n[2] Второе <b>.\n[3] Третье."
+def answer(prompt):
+    n = 6 if "зодиака" in prompt else 3 if "Выбери карту" in prompt else 0
+    return "\n".join(f"[{i}] Текст {i} <b>." for i in range(1, n + 1)) or "Хороший день."
 
 
 class Schedule(unittest.TestCase):
     def setUp(self):
         self.now = datetime(2026, 12, 28, 8, 0, tzinfo=dbm.MSK)
         self.db = dbm.DB(":memory:", 25)
-        self.sent, self.fail, self.text = [], None, "Хороший день."
+        self.sent, self.fail, self.llm_fail = [], None, None
 
         async def send(chat, image, words):
             if self.fail:
@@ -32,51 +34,78 @@ class Schedule(unittest.TestCase):
 
         async def complete(cfg, messages, on_usage):
             on_usage({"in": 10, "out": 10, "cost": 0.1})
-            if isinstance(self.text, Exception):
-                raise self.text
-            return CHOICE if "Выбери карту" in messages[1]["content"] else self.text
+            if self.llm_fail:
+                raise self.llm_fail
+            return answer(messages[1]["content"])
         self.make = lambda: posts.Posts(NS(ai_model="m"), self.db, send, name)
         for p in (mock.patch.object(dbm, "now", lambda: self.now), mock.patch.object(llm, "complete", complete),
                   mock.patch.object(posts, "picture", lambda *a: b"jpg")):
             p.start()
             self.addCleanup(p.stop)
         self.p = self.make()
-        self.p.save("@chan", True, "09:00", False, "19:00")
+        self.save(card="09:00")
+
+    def save(self, channel="@chan", **on):
+        self.p.save(channel, {k: (k in on, on.get(k, "23:00")) for k in posts.KINDS})
 
     def step(self, h, m=0, p=None):
         self.now = self.now.replace(hour=h, minute=m)
         asyncio.run((p or self.p).step())
         return len(self.sent)
 
+    def full_day(self, p=None):
+        for minute in range(8 * 60, 24 * 60 - 1, 2):
+            self.step(minute // 60, minute % 60, p)
+        self.now = (self.now + timedelta(days=1)).replace(hour=8, minute=0)
+
+    def test_six_different_posts_with_link(self):
+        self.save(**{k: t for k, (_, t) in posts.KINDS.items()})
+        self.full_day()
+        self.assertEqual(len(self.sent), 6)
+        self.assertEqual(len({w.split("</b>")[0] for _, w in self.sent}), 6)
+        for chat, words in self.sent:
+            self.assertEqual(chat, "@chan")
+            self.assertTrue(words.endswith(f'<a href="https://t.me/my_bot?start=channel">{posts.LINK_TEXT}</a>'))
+        self.full_day()
+        self.assertEqual(len(self.sent), 12)
+        cards = ",".join(r["cards"] for r in self.db.all("SELECT cards FROM posts WHERE status='sent'")).split(",")
+        self.assertEqual((len(cards), len(set(cards))), (36, 36))       # за два дня карты не повторились
+        for _ in range(5):
+            self.full_day()
+        self.assertEqual(len(self.sent), 42)
+
     def test_once_a_day_even_after_restart(self):
-        self.assertEqual([self.step(8, 59), self.step(9), self.step(9, 1), self.step(9, 2, self.make())], [0, 1, 1, 1])
+        self.assertEqual([self.step(8, 59), self.step(9), self.step(9, 6), self.step(9, 12, self.make())], [0, 1, 1, 1])
         self.now += timedelta(days=1)
         self.assertEqual(self.step(9), 2)
-        self.assertEqual(self.sent[0][0], "@chan")
+
+    def test_not_all_at_once(self):
+        self.save(card="09:00", lesson="09:00", evening="09:01")
+        self.assertEqual([self.step(9, m) for m in (0, 1, 4, 5, 6, 10)], [1, 1, 1, 2, 2, 3])
 
     def test_late_start(self):
-        self.assertEqual(self.step(12, 30), 0)
+        self.assertEqual(self.step(10, 30), 0)
         self.now += timedelta(days=1)
-        self.assertEqual(self.step(11, 30), 1)
+        self.assertEqual(self.step(9, 50), 1)
 
     def test_no_post_at_the_moment_of_saving(self):
-        self.now = self.now.replace(hour=10)
-        self.p.save("@chan", True, "09:00", True, "19:00")
-        self.assertEqual([self.step(10), self.step(19)], [0, 1])
-        self.p.save("@chan", True, "09:00", True, "20:00")   # вечерний сегодня уже был
+        self.now = self.now.replace(hour=9, minute=30)
+        self.save(card="09:00", evening="19:00")
+        self.assertEqual([self.step(9, 30), self.step(19)], [0, 1])
+        self.save(card="09:00", evening="20:00")               # вечерний сегодня уже был
         self.assertEqual(self.step(20), 1)
 
     def test_time_moved_later_same_day(self):
         self.now = self.now.replace(hour=10)
-        self.p.save("@chan", True, "09:00", False, "19:00")
-        self.p.save("@chan", True, "11:00", False, "19:00")
+        self.save(card="09:00")
+        self.save(card="11:00")
         self.assertEqual(self.step(11), 1)
 
     def test_off_or_no_channel(self):
-        self.p.save("", True, "09:00", True, "19:00")
+        self.save("", card="09:00")
         self.assertEqual(self.step(9), 0)
-        self.p.save("@chan", False, "10:00", False, "19:00")
-        self.assertEqual(self.step(10), 0)
+        self.save()
+        self.assertEqual(self.step(23), 0)
 
     def test_refused_is_repeated_unknown_is_not(self):
         with self.assertLogs("tarot.posts"):
@@ -92,23 +121,31 @@ class Schedule(unittest.TestCase):
             self.assertEqual(self.step(9, 30), 1)
 
     def test_llm_failure_does_not_post(self):
-        self.text = llm.LLMError("сбой")
+        self.llm_fail = llm.LLMError("сбой")
         with self.assertLogs("tarot.posts"):
             self.assertEqual(self.step(9), 0)
-        self.text = "Готово."
+        self.llm_fail = None
         self.assertEqual(self.step(9, 11), 1)
 
-    def test_rubrics_alternate_and_cards_differ(self):
-        self.p.save("@chan", True, "09:00", True, "19:00")
-        for _ in range(8):
-            self.step(9)
-            self.step(19)
-            self.now += timedelta(days=1)
-        kinds = [r["kind"] for r in self.db.all("SELECT kind FROM posts WHERE slot='evening' ORDER BY day")]
-        self.assertEqual({tuple(kinds[i:i + 2]) for i in (0, 2, 4, 6)}, {tuple(kinds[:2])})
-        self.assertEqual(set(kinds), {"choice", "lesson"})
-        cards = ",".join(r["cards"] for r in self.db.all("SELECT cards FROM posts")).split(",")
-        self.assertEqual(len(cards), len(set(cards)))
+    def old_settings(self, on):
+        self.db.c.execute("DELETE FROM settings WHERE key LIKE 'post.%'")
+        for k, v in {"channel": "@old", "morning_on": on, "morning": "09:15", "evening_on": 0, "evening": "19:00"}.items():
+            self.db.c.execute("INSERT INTO settings VALUES(?,?)", ("post." + k, str(v)))
+
+    def test_upgrade_from_two_posts(self):
+        self.old_settings(1)
+        self.now = self.now.replace(hour=12)
+        self.db.c.execute("INSERT INTO posts VALUES('2026-12-28','morning','card','cups_01_ace','sent',?)", (self.now.isoformat(),))
+        for _ in range(2):                                     # второй запуск ничего не меняет
+            conf = self.make().config()
+            self.assertEqual(conf["channel"], "@old")
+            self.assertTrue(all(s["on"] and s["time"] == posts.KINDS[k][1] for k, s in conf["slots"].items()))
+        self.full_day(self.make())
+        self.assertEqual(len(self.sent), 3)                    # только те, чьё время после обновления
+
+    def test_upgrade_keeps_off(self):
+        self.old_settings(0)
+        self.assertFalse(any(s["on"] for s in self.make().config()["slots"].values()))
 
     def test_cost_separate_from_readings(self):
         self.step(9)
@@ -124,19 +161,34 @@ class Schedule(unittest.TestCase):
 
 class Text(unittest.TestCase):
     day = datetime(2026, 12, 28).date()
+    link = "https://t.me/Free_Rasklad_Taro_Bot?start=channel"
+
+    def words(self, kind, text):
+        return posts.caption(kind, ["pentacles_08_eight"] * posts.CARDS.get(kind, 1), text, self.day, self.link)
 
     def test_limits_and_escape(self):
         long = "Очень длинное предложение про карту <дня> & судьбу. " * 80
-        for kind, cards, text in (("card", ["major_10_wheel_of_fortune"], long), ("lesson", ["pentacles_08_eight"], long),
-                                  ("choice", ["pentacles_08_eight"] * 3, f"[1] {long}\n[2] {long}\n[3] {long}")):
-            words = posts.caption(kind, cards, text, self.day)
-            plain = re.sub(r"</?(b|tg-spoiler)>", "", words)
-            self.assertNotIn("<", plain)
-            self.assertLessEqual(share.size(plain.replace("&lt;", "<").replace("&gt;", ">").replace("&amp;", "&")), 1024)
+        solid = "сло" * 900
+        for body in (long, solid):
+            for kind in posts.KINDS:
+                n = posts.CARDS.get(kind)
+                words = self.words(kind, "\n".join(f"[{i}] {body}" for i in range(1, n + 1)) if n else body)
+                plain = re.sub(r"</?(b|tg-spoiler)>|<a [^>]+>|</a>", "", words)
+                self.assertNotIn("<", plain)
+                self.assertLessEqual(share.size(plain.replace("&lt;", "<").replace("&gt;", ">").replace("&amp;", "&")), 1024)
 
-    def test_choice_needs_three(self):
-        with self.assertRaises(ValueError):
-            posts.caption("choice", ["cups_01_ace"] * 3, "[1] а\n[2] б", self.day)
+    def test_zodiac_text(self):
+        cards = ["cups_01_ace"] * 5 + ["major_21_world"]
+        words = posts.caption("zodiac2", cards, "\n".join(f"[{i}] День {i}." for i in range(1, 7)), self.day, self.link)
+        self.assertIn("<b>Стрелец: Мир</b>\nДень 6.", words)
+        signs = [s for k in ("zodiac1", "zodiac2") for _, s in posts.SIGNS[k]]
+        self.assertEqual(len(set(signs)), 12)
+        self.assertIn("6. Стрелец: Мир", posts.task("zodiac2", cards))
+
+    def test_wrong_format_refused(self):
+        for kind, text in (("choice", "[1] а\n[2] б"), ("zodiac1", "[1] а\n[2] б\n[3] в"), ("card", " ")):
+            with self.assertRaises(ValueError):
+                self.words(kind, text)
 
     def test_paragraphs_and_markdown(self):
         self.assertEqual(posts.fit("**Раз.**\n\nДва.", 100), "Раз.\n\nДва.")
@@ -148,8 +200,9 @@ class Text(unittest.TestCase):
                 posts.clean_time(bad)
 
     def test_picture(self):
-        for kind, cards in (("card", ["major_00_fool"]), ("lesson", ["cups_01_ace"]), ("choice", ["cups_01_ace"] * 3)):
-            self.assertEqual(Image.open(io.BytesIO(posts.picture(kind, cards, self.day, "my_bot"))).size, (1080, 1350))
+        for kind in posts.KINDS:
+            b = posts.picture(kind, ["cups_01_ace"] * posts.CARDS.get(kind, 1), self.day, "my_bot")
+            self.assertEqual(Image.open(io.BytesIO(b)).size, (1080, 1350))
 
 
 if __name__ == "__main__":
