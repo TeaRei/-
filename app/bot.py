@@ -24,7 +24,18 @@ MENU_TEXT = "Расклад"
 WELCOME = (
     "Привет! Колода уже перемешана.\n\n"
     "Задай вопрос, вытяни карты и получи толкование. "
-    "Один расклад в день бесплатно, каждый следующий стоит {price} ⭐.")
+    "{balance}")
+
+
+def balance_text(db, uid: int) -> str:
+    """Сколько раскладов доступно прямо сейчас. Цену пишем, только если они кончились."""
+    u = db.user(uid)
+    n = u["credits"] + db.free_left(u)
+    if u["credits"]:
+        return f"Тебе доступно раскладов: {n}. Платить за них не нужно."
+    if n:
+        return "Твой бесплатный расклад на сегодня ждёт тебя."
+    return f"Бесплатный расклад вернётся в 00:00 по Москве, а сейчас расклад стоит {db.price} ⭐."
 
 
 async def make_invoice(bot: Bot, price: int) -> str:
@@ -110,7 +121,7 @@ def build(cfg, db):
     @r.message(CommandStart())
     async def start(m: Message, command: CommandObject):
         db.register(m.from_user.id, m.from_user.full_name, m.from_user.username or "", *parse_ref(command.args))
-        await m.answer(WELCOME.format(price=db.price), reply_markup=open_kb("Сделать расклад"))
+        await m.answer(WELCOME.format(balance=balance_text(db, m.from_user.id)), reply_markup=open_kb("Сделать расклад"))
 
     @r.message(Command("admin"), F.from_user.id.in_(cfg.admin_ids))
     async def admin(m: Message):

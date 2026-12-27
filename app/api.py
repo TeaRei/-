@@ -1,5 +1,6 @@
 """HTTP API мини-аппа и раздача статики."""
 import asyncio
+import base64
 import hmac
 import json
 import logging
@@ -64,8 +65,13 @@ class PostsConf(BaseModel):
     slots: dict[str, PostSlot]
 
 
-class PostTest(BaseModel):
+class PostDraft(BaseModel):
     kind: str
+
+
+class PostSend(BaseModel):
+    id: str = Field(max_length=40)
+    to_me: bool = False
 
 
 class Grant(BaseModel):
@@ -242,6 +248,8 @@ def create_app(cfg, db, make_invoice=None, send_share=None, bot_name=None,
     @app.post("/api/invoice")
     async def invoice(user: dict = Depends(current_user)):
         price = db.price
+        if db.free_left(user) or user["credits"] > 0:  # не даём заплатить тому, у кого расклад уже есть
+            return {"link": None, "price": price, "available": True}
         if cfg.dev:
             db.add_payment(f"dev-{db.stats()['payments'] + 1}", user["id"], price)
             return {"link": None, "price": price}
@@ -298,21 +306,38 @@ def create_app(cfg, db, make_invoice=None, send_share=None, bot_name=None,
         problem = await posts.problem(channel) if on and posts.problem else None
         return {**posts.view(), "problem": problem}
 
-    @app.post("/api/admin/posts/test")
-    async def test_post(body: PostTest, user: dict = Depends(admin)):
-        """Пример уходит в личку админу, в канал ничего не попадает."""
+    @app.post("/api/admin/posts/draft")
+    async def draft_post(body: PostDraft, user: dict = Depends(admin)):
+        """Готовит пост и показывает его в админке. В канал ничего не уходит."""
         if body.kind not in KINDS or not posts.send:
-            raise fail(400, "post", "Пример можно получить только в настоящем боте.")
+            raise fail(400, "post", "Посты можно готовить только в настоящем боте.")
         try:
-            _, image, words = await posts.make(body.kind)
-            await posts.send(user["id"], image, words)
+            d = await posts.draft(body.kind)
         except llm.LLMError as e:
-            log.warning("Пример поста не готов: %s", e)
+            log.warning("Пост не готов: %s", e)
             raise fail(502, "llm", "Нейросеть не ответила как надо. Попробуй ещё раз.") from None
+        return {**d, "image": "data:image/jpeg;base64," + base64.b64encode(d["image"]).decode()}
+
+    @app.post("/api/admin/posts/send")
+    async def send_draft(body: PostSend, user: dict = Depends(admin)):
+        d = posts.drafts.get(body.id)
+        if not d:
+            raise fail(409, "draft", "Этот пост уже отправлен или устарел. Подготовь новый.")
+        if not body.to_me and not posts.config()["channel"]:
+            raise fail(400, "channel", "Сначала впиши канал или группу и сохрани.")
+        try:
+            if body.to_me:
+                await posts.send(user["id"], d["image"], d["words"])
+            else:
+                await posts.publish_draft(body.id)
         except NotSent as e:
-            log.warning("Пример поста не отправлен: %s", e)
-            raise fail(502, "send", "Не получилось прислать пример. Нажми /start у бота и попробуй снова.") from None
-        return {"ok": True}
+            log.warning("Пост не отправлен: %s", e)
+            raise fail(502, "send", "Не получилось прислать. Нажми /start у бота и попробуй снова." if body.to_me else
+                       "Telegram не принял пост. Проверь, что бот админ канала с правом публикации.") from None
+        except Exception as e:
+            log.warning("Telegram не подтвердил отправку: %r", e)
+            raise fail(502, "unknown", "Telegram не ответил. Проверь, вышел ли пост, прежде чем отправлять снова.") from None
+        return posts.view()
 
     @app.get("/api/admin/balance")
     async def balance(user: dict = Depends(admin)):

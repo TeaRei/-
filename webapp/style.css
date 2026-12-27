@@ -208,3 +208,18 @@ textarea:focus-visible, input:focus-visible { outline-offset: 0; }
 .slot { display: grid; grid-template-columns: 1fr 148px; gap: 2px 10px; align-items: center; }
 .slot p { grid-column: 1 / -1; }
 .row.wrap { flex-wrap: wrap; margin-top: 0; }
+
+/* Расписание на сегодня и ручной пост */
+.panel h3 { margin: 26px 0 10px; } .panel h3:first-child { margin-top: 0; }
+.plan-row { display: grid; grid-template-columns: 52px 1fr auto; gap: 8px; align-items: baseline; padding: 9px 0; border-bottom: 1px solid #46276f; }
+.plan-row b { font-weight: 600; color: var(--gold); }
+.plan-row .small { color: var(--lilac); }
+.plan-row.done b, .plan-row.done span, .plan-row.off b, .plan-row.off span { color: #a58cc9; }
+.plan-row.done .small { color: #8dffd2; } .plan-row.soon .small { color: var(--pale); }
+.plan-row.bad .small, .err { color: #ff9db0; }
+.err { margin-top: 10px; overflow-wrap: anywhere; }
+.desk { display: grid; gap: 12px; } .desk:not(:empty) { margin-top: 16px; padding: 14px; border-radius: 16px; background: #1f0d38; border: 1px solid #5f3a92; }
+.desk img { display: block; width: 100%; border-radius: 10px; }
+.post-text { white-space: pre-line; font-size: 15px; line-height: 1.45; overflow-wrap: anywhere; }
+.post-text u { color: #9fb4ff; }
+.spoiler { background: #46276f; border-radius: 4px; box-decoration-break: clone; -webkit-box-decoration-break: clone; padding: 1px 4px; }

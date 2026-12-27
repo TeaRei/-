@@ -74,10 +74,24 @@ function zoom(c) {
 }
 const mini = id => h(`div.mini.n${S.spreads[id].positions.length}.${id}`, null, S.spreads[id].positions.map(() => h('i')));
 
+/* ---------- баланс раскладов ---------- */
+// Баланс меняется и без участия экрана: наступила полночь, начислили награду, админ выдал расклад.
+// Поэтому он перечитывается при открытии экрана, возврате в приложение и раз в минуту
+let repaint = null;                      // как текущему экрану показать новый баланс
+const canRead = () => S.me.free || S.me.credits > 0;
+async function refresh() {
+  S.me = await api('/me');
+  repaint?.();
+}
+const quietRefresh = () => { if (S && repaint && !document.hidden) refresh().catch(() => {}); };
+document.addEventListener('visibilitychange', quietRefresh);
+setInterval(quietRefresh, 60000);
+
 /* ---------- экраны ---------- */
 const dockSize = new ResizeObserver(([e]) => { $app.style.paddingBottom = e.target.offsetHeight + 12 + 'px'; });
 function show(back, ...kids) {
   screenId++;
+  repaint = null;
   document.getElementById('zoom').close();
   $app.replaceChildren(...kids.filter(Boolean));
   // Место под нижнюю панель берётся по её настоящей высоте, чтобы она ничего не закрывала
@@ -96,38 +110,49 @@ const top_ = (back, ...right) => h('div.top', null,
   back && !inTg && h('button.link', { onclick: back }, 'Назад'), back && h('span.grow'), right);
 
 function home() {
-  const { me } = S;
   const major = Object.keys(S.deck).filter(k => k.startsWith('major'));
   const ring = [18, 17, 19, 21, 10, 6, 2, 9, 0].map(i => ({ id: major[i] }));       // карты карусели
   const wheelCards = ring.map(c => { const el = card(c, true); el.querySelector('.back').remove(); el.append(h('i.shade')); return el; });
   const wheel = h('div.wheel', { tabIndex: 0, role: 'group', ariaLabel: 'Карусель карт. Стрелки листают, Enter открывает карту' }, wheelCards);
-  const status = me.credits ? `Доступно раскладов: ${me.credits + (me.free ? 1 : 0)}`
-    : me.free ? 'Сегодня один расклад бесплатно' : `Сейчас ${me.price} ⭐, бесплатно с 00:00 по Москве`;
+  const status = h('p.status'), price = h('p');
+  const paint = () => {
+    const { me } = S;
+    status.textContent = me.credits ? `Доступно раскладов: ${me.credits + (me.free ? 1 : 0)}`
+      : me.free ? 'Сегодня один расклад бесплатно' : `Сейчас ${me.price} ⭐, бесплатно с 00:00 по Москве`;
+    price.textContent = `Каждый следующий стоит ${me.price} ⭐. Купленный расклад не сгорает.`;
+  };
+  paint();
   show(null,
-    top_(null, S.tasks.length && h('button.link.tasks-link', { onclick: tasks_ }, 'Задания', todo() && h('span.badge', { ariaLabel: `доступно наград: ${todo()}` }, todo())), h('span.grow'), me.admin && h('button.link', { onclick: admin }, 'Админка'), h('button.link', { onclick: history_ }, 'Мои расклады')),
+    top_(null, S.tasks.length && h('button.link.tasks-link', { onclick: tasks_ }, 'Задания', todo() && h('span.badge', { ariaLabel: `доступно наград: ${todo()}` }, todo())), h('span.grow'), S.me.admin && h('button.link', { onclick: admin }, 'Админка'), h('button.link', { onclick: history_ }, 'Мои расклады')),
     wheel,
     h('div.hello', null, h('h1', null, 'Что я умею'), h('p', null, 'Задай вопрос, вытяни карты и получи толкование под свою ситуацию.')),
     h('div.spreads', null, Object.entries(S.spreads).map(([id, s]) =>
       h('button.spread', { onclick: () => { draft.spread = id; ask(); } }, mini(id),
         h('div', null, h('h3', null, s.title), h('p', null, s.about))))),
     h('div.facts', null,
-      h('div', null, h('h3', null, 'Один расклад в день бесплатно'), h('p', null, `Каждый следующий стоит ${me.price} ⭐. Купленный расклад не сгорает.`)),
+      h('div', null, h('h3', null, 'Один расклад в день бесплатно'), price),
       h('div', null, h('h3', null, 'Карты выбирает случай'), h('p', null, 'Колода из 78 карт перемешивается заново перед каждым раскладом. Нейросеть только толкует то, что выпало.')),
       h('p.small', null, 'Расклады носят развлекательный характер и не заменяют консультацию специалиста.')),
-    h('div.dock', null, h('p.status', null, status),
+    h('div.dock', null, status,
       h('button.gold', { onclick: ask }, 'Сделать расклад')));
   Motion.carousel(wheel, wheelCards, 1, i => zoom(ring[i]));
   celebrate();
+  repaint = paint;
+  quietRefresh();
 }
 
 function ask() {
-  const canGo = S.me.free || S.me.credits > 0;
   const field = h('textarea', { id: 'question', maxLength: 500, value: draft.question, placeholder: 'Например: что ждёт меня на новой работе?',
     oninput: e => { draft.question = e.target.value; } });
   const qBox = h('div', null, h('label', { htmlFor: 'question' }, 'Твой вопрос'), field,
     h('div.hints', null, HINTS.map(t => h('button', { onclick: () => { field.value = draft.question = t; } }, t))));
   const about = h('p.dim');
-  const go = h('button.gold', { onclick: () => start(go) }, canGo ? 'Сделать расклад' : `Сделать расклад за ${S.me.price} ⭐`);
+  const go = h('button.gold', { onclick: () => start(go) }, 'Сделать расклад');
+  const terms = h('p.small.dim', { hidden: true, style: 'text-align:center;margin-bottom:8px' }, 'Оплачивая, ты принимаешь условия. Они в боте по команде /terms');
+  const paint = () => {
+    go.textContent = canRead() ? 'Сделать расклад' : `Сделать расклад за ${S.me.price} ⭐`;
+    terms.hidden = !!canRead();
+  };
   const buttons = Object.entries(S.spreads).map(([id, s]) => h('button', { onclick: () => { draft.spread = id; sync(); } }, mini(id), s.title));
   function sync() {
     Object.keys(S.spreads).forEach((id, i) => buttons[i].setAttribute('aria-pressed', id === draft.spread));
@@ -135,8 +160,9 @@ function ask() {
     qBox.hidden = !S.spreads[draft.spread].question;
   }
   sync();
-  show(home, top_(home), h('h1', null, 'Новый расклад'), h('div.pick', null, buttons), about, h('div', { style: 'height:20px' }), qBox, h('div.dock', null,
-    !canGo && h('p.small.dim', { style: 'text-align:center;margin-bottom:8px' }, 'Оплачивая, ты принимаешь условия. Они в боте по команде /terms'), go));
+  show(home, top_(home), h('h1', null, 'Новый расклад'), h('div.pick', null, buttons), about, h('div', { style: 'height:20px' }), qBox, h('div.dock', null, terms, go));
+  repaint = paint;
+  refresh().catch(paint);                // цену показываем только по свежему балансу
 }
 
 async function start(btn) {
@@ -151,6 +177,9 @@ async function start(btn) {
     try { r = await create(); }
     catch (e) {
       if (e.code !== 'payment') throw e;
+      const expected = canRead();        // кнопка обещала бесплатно, а расклад уже потрачен, например на другом устройстве
+      await refresh();
+      if (expected && !canRead()) return toast(`Бесплатные расклады закончились. Следующий стоит ${S.me.price} ⭐.`);
       if (!await pay()) return;
       r = await create();
     }
@@ -159,18 +188,17 @@ async function start(btn) {
   } catch (e) { toast(e.message || 'Что-то пошло не так. Попробуй ещё раз.'); console.error(e); }
   finally {
     btn.disabled = false;
-    api('/me').then(me => {
-      S.me = me;
-      if (btn.isConnected) btn.textContent = me.free || me.credits ? 'Сделать расклад' : `Сделать расклад за ${me.price} ⭐`;
-    }).catch(() => {});
+    refresh().catch(() => {});
   }
 }
 const create = () => api('/readings', { spread: draft.spread, question: S.spreads[draft.spread].question ? draft.question : '' });
 
 // Открывает счёт в Stars и ждёт, пока бот зачислит оплату
 async function pay() {
+  if (canRead()) return true;            // расклад уже есть, платить не за что
   const had = S.me.credits;
-  const { link } = await api('/invoice', {});
+  const { link, available } = await api('/invoice', {});
+  if (available) return true;
   if (link) {
     const status = await new Promise(res => tg.openInvoice(link, res));
     if (status === 'cancelled') return false;
@@ -369,6 +397,18 @@ function celebrate() {
   awardT = setTimeout(close, 4500);
 }
 
+// Текст поста с сервера: переносим только жирный, ссылку и спойлер, остальное вставляем как текст
+function postText(html) {
+  const out = h('div.post-text');
+  const copy = (from, to) => from.childNodes.forEach(n => {
+    if (n.nodeType === 3) return to.append(n.data);
+    const tag = { B: 'b', A: 'u', 'TG-SPOILER': 'span.spoiler' }[n.nodeName], el = tag ? h(tag) : to;
+    copy(n, el); if (tag) to.append(el);
+  });
+  copy(new DOMParser().parseFromString(html, 'text/html').body, out);
+  return out;
+}
+
 /* ---------- админка ---------- */
 async function admin() {
   const id = show(home, top_(home), h('p.wait', null, 'Загружаю…'));
@@ -433,7 +473,7 @@ async function admin() {
   }
   const postBox = h('div.panel', null, h('p.dim', null, 'Загружаю…'));
   api('/admin/posts').then(drawPosts).catch(e => postBox.replaceChildren(h('p.dim', null, e.message)));
-  function drawPosts({ conf, last, error, came }) {
+  function drawPosts({ conf, error, came, today }) {
     const channel = h('input', { id: 'post-channel', type: 'text', value: conf.channel, placeholder: '@username', autocapitalize: 'off', spellcheck: false });
     const f = {}, rows = Object.entries(conf.slots).map(([id, s]) => {
       const on = h('input', { type: 'checkbox', id: `post-${id}-on`, checked: s.on });
@@ -441,11 +481,31 @@ async function admin() {
       f[id] = { on, time };
       return h('div.task-conf.slot', null, h('label.check', { htmlFor: on.id }, on, s.title), time);
     });
-    const test = (kind, title) => { const b = h('button.line', { onclick: async () => {
-      b.disabled = true; b.textContent = 'Пишу…';
-      try { await api('/admin/posts/test', { kind }); toast('Пример пришёл тебе в чат с ботом'); } catch (e) { toast(e.message); }
-      b.disabled = false; b.textContent = title;
-    } }, title); return b; };
+    const STATE = { sent: ['вышел', 'done'], planned: ['выйдет', ''], now: ['выходит', 'soon'], missed: ['не вышел', 'bad'], skip: ['с завтрашнего дня', 'off'], sending: ['проверь в канале', 'bad'] };
+    const plan = h('div.plan', null, today.length ? today.map(p => h('div.plan-row.' + (STATE[p.state][1] || 'next'), null, h('b', null, p.time), h('span', null, p.title), h('span.small', null, STATE[p.state][0])))
+      : h('p.dim', null, conf.channel ? 'Сегодня постов нет: ни один не включён.' : 'Впиши канал и включи посты, тогда здесь появится расписание.'));
+
+    // Ручная публикация: выбрал рубрику, посмотрел, отправил
+    const desk = h('div.desk');
+    const picks = Object.entries(conf.slots).map(([kind, s]) => h('button.line', { onclick: () => prepare(kind) }, s.title));
+    const lock = on => desk.parentNode?.querySelectorAll('.desk button, .picks button').forEach(b => { b.disabled = on; });
+    async function prepare(kind) {
+      desk.replaceChildren(h('p.think', { style: 'padding:24px 0' }, 'Готовлю пост…')); lock(true);
+      try {
+        const d = await api('/admin/posts/draft', { kind });
+        const act = (to_me, done) => async () => {
+          lock(true);
+          try { const v = await api('/admin/posts/send', { id: d.id, to_me }); toast(done); if (!to_me) return drawPosts(v); }
+          catch (e) { toast(e.message); }
+          lock(false);
+        };
+        desk.replaceChildren(h('img', { src: d.image, alt: 'Картинка поста' }), postText(d.text),
+          h('p.small.dim', null, d.replaces ? `Выйдет вместо запланированного на ${d.replaces}, второй раз сегодня эта рубрика не повторится.` : 'Выйдет дополнительно, расписание не изменится.'),
+          h('button.gold', { onclick: act(false, 'Пост опубликован') }, 'Опубликовать сейчас'),
+          h('div.row.wrap', null, h('button.line', { onclick: () => prepare(kind) }, 'Другой вариант'), h('button.line', { onclick: act(true, 'Пост пришёл тебе в чат с ботом') }, 'Прислать мне')));
+      } catch (e) { desk.replaceChildren(h('p.dim', null, e.message)); }
+      lock(false);
+    }
     const save = h('button.line.wide', { onclick: async () => {
       save.disabled = true;
       try {
@@ -454,12 +514,11 @@ async function admin() {
       } catch (e) { toast(e.message); }
       save.disabled = false;
     } }, 'Сохранить автопосты');
-    postBox.replaceChildren(...[h('label', { htmlFor: channel.id }, 'Канал или группа'), h('div', { style: 'height:8px' }), channel, ...rows,
+    postBox.replaceChildren(...[h('h3', null, 'Сегодня'), plan, error && h('p.small.err', null, error),
+      h('h3', null, 'Выложить самому'), h('div.row.wrap.picks', null, picks), desk,
+      h('h3', null, 'Расписание'), h('label', { htmlFor: channel.id }, 'Канал или группа'), h('div', { style: 'height:8px' }), channel, ...rows,
       h('p.small.dim', null, 'Время московское. В канале бот должен быть админом с правом публикации.'), save,
-      h('p.small.dim', { style: 'margin:18px 0 8px' }, 'Прислать пример мне в чат, в канал он не попадёт'),
-      h('div.row.wrap', null, Object.entries(conf.slots).map(([k, s]) => test(k, s.title))),
-      h('p.small.dim', { style: 'margin-top:14px' }, last ? `Последний пост: ${conf.slots[last.kind]?.title || last.kind}, ${new Date(last.created).toLocaleString('ru', { day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit' })}. ` : 'Постов пока не было. ', `Новых людей из канала: ${came}`),
-      error && h('p.small', null, error)].filter(Boolean));
+      h('p.small.dim', { style: 'margin-top:14px' }, `Новых людей из канала: ${came}`)].filter(Boolean));
   }
   const people = h('div'), more = h('button.line', { hidden: true, onclick: () => find(true) }, 'Показать ещё');
   let t, offset = 0, seq = 0;

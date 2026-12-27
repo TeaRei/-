@@ -127,6 +127,62 @@ class Schedule(unittest.TestCase):
         self.llm_fail = None
         self.assertEqual(self.step(9, 11), 1)
 
+    # --- вручную
+    def draft(self, kind="card"):
+        return asyncio.run(self.p.draft(kind))
+
+    def publish(self, num):
+        return asyncio.run(self.p.publish_draft(num))
+
+    def test_draft_does_not_post(self):
+        self.draft()
+        self.assertEqual((self.sent, self.db.all("SELECT * FROM posts")), ([], []))
+
+    def test_manual_replaces_planned(self):
+        d = self.draft()
+        self.assertEqual(d["replaces"], "09:00")
+        self.assertTrue(self.publish(d["id"]))
+        self.assertFalse(self.publish(d["id"]))                # двойное нажатие
+        self.assertEqual(self.step(9), 1)
+        self.assertEqual(self.sent[0], ("@chan", d["text"]))
+
+    def test_manual_extra_after_scheduled(self):
+        self.step(9)
+        for _ in range(2):
+            d = self.draft()
+            self.assertIsNone(d["replaces"])
+            self.publish(d["id"])
+        self.publish(self.draft("lesson")["id"])               # рубрика выключена в расписании
+        self.assertEqual(len(self.sent), 4)
+        self.assertEqual([p["state"] for p in self.p.today()], ["sent"] * 4)
+
+    def test_manual_when_schedule_was_first(self):
+        d = self.draft()
+        self.step(9)
+        self.publish(d["id"])
+        self.assertEqual(len(self.sent), 2)
+
+    def test_manual_refused_can_be_repeated(self):
+        d = self.draft()
+        self.fail = posts.NotSent("нет прав")
+        with self.assertRaises(posts.NotSent):
+            self.publish(d["id"])
+        self.fail = None
+        self.assertTrue(self.publish(d["id"]))
+
+    def test_today(self):
+        self.save(card="09:00", lesson="12:00", evening="21:00")
+        self.assertEqual([(p["time"], p["state"]) for p in self.p.today()], [("09:00", "planned"), ("12:00", "planned"), ("21:00", "planned")])
+        self.step(9, 1)
+        self.now = self.now.replace(hour=12, minute=5)
+        self.assertEqual([(p["time"], p["state"]) for p in self.p.today()], [("09:01", "sent"), ("12:00", "now"), ("21:00", "planned")])
+        self.now = self.now.replace(hour=14)
+        self.assertEqual(self.p.today()[1]["state"], "missed")
+        self.save(card="09:00", lesson="12:00", evening="21:00")
+        self.assertEqual(self.p.today()[1]["state"], "skip")
+        self.save("", card="09:00", evening="21:00")
+        self.assertEqual([p["state"] for p in self.p.today()], ["sent"])
+
     def old_settings(self, on):
         self.db.c.execute("DELETE FROM settings WHERE key LIKE 'post.%'")
         for k, v in {"channel": "@old", "morning_on": on, "morning": "09:15", "evening_on": 0, "evening": "19:00"}.items():

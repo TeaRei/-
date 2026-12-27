@@ -145,6 +145,7 @@ class Posts:
     def __init__(self, cfg, db, send=None, bot_name=None, problem=None):
         self.cfg, self.db, self.send, self.bot_name, self.problem = cfg, db, send, bot_name, problem
         self.error, self.wait = "", {}
+        self.drafts = {}      # подготовленные вручную посты: номер → содержимое
         self._upgrade()
 
     def _set(self, key: str, value):
@@ -194,9 +195,37 @@ class Posts:
     def view(self) -> dict:
         last = self.db.one("SELECT kind, created FROM posts WHERE status='sent' ORDER BY created DESC LIMIT 1")
         came = self.db.one("SELECT COUNT(*) n FROM users WHERE ref_kind='channel'")["n"]
-        return {"conf": self.config(), "last": last, "error": self.error, "came": came}
+        return {"conf": self.config(), "last": last, "error": self.error, "came": came, "today": self.today()}
 
     # ---------- расписание
+    def today(self) -> list:
+        """Что сегодня вышло и что ещё выйдет, по порядку времени."""
+        c, now = self.config(), dbm.now()
+        rows = {r["slot"]: r for r in self.db.all("SELECT * FROM posts WHERE day=?", now.date().isoformat())}
+        out = []
+        for kind, s in c["slots"].items():
+            row = rows.pop(kind, None)
+            if row and row["status"] != "skip":
+                out.append({"title": s["title"], "time": row["created"][11:16], "state": row["status"]})
+            elif s["on"] and c["channel"]:
+                h, m = map(int, s["time"].split(":"))
+                late = (now - now.replace(hour=h, minute=m, second=0, microsecond=0)) / timedelta(minutes=1)
+                state = "skip" if row else "planned" if late < 0 else "now" if late < LATE else "missed"
+                out.append({"title": s["title"], "time": s["time"], "state": state})
+        for row in rows.values():                              # выложенные вручную сверх расписания
+            if row["kind"] in KINDS:
+                out.append({"title": KINDS[row["kind"]][0], "time": row["created"][11:16], "state": row["status"]})
+        return sorted(out, key=lambda x: x["time"])
+
+    def planned(self, kind: str):
+        """Время, если рубрика сегодня ещё только должна выйти, иначе None."""
+        c, now = self.config(), dbm.now()
+        s = c["slots"][kind]
+        if not s["on"] or self.db.one("SELECT 1 x FROM posts WHERE day=? AND slot=?", now.date().isoformat(), kind):
+            return None
+        limit = (now - timedelta(minutes=LATE)).strftime("%H:%M") if now.hour * 60 + now.minute >= LATE else "00:00"
+        return s["time"] if s["time"] > limit else None
+
     def due(self) -> list:
         c, now = self.config(), dbm.now()
         if not c["channel"]:
@@ -230,20 +259,52 @@ class Posts:
             raise llm.LLMError(f"ответ не подошёл: {e}") from e
         return cards, await asyncio.to_thread(picture, kind, cards, day, name), words
 
+    async def draft(self, kind: str) -> dict:
+        """Готовит пост для ручной публикации. В канал ничего не уходит."""
+        cards, image, words = await self.make(kind)
+        num = secrets.token_hex(6)
+        self.drafts[num] = {"kind": kind, "cards": cards, "image": image, "words": words}
+        while len(self.drafts) > 10:                           # храним только последние
+            self.drafts.pop(next(iter(self.drafts)))
+        return {"id": num, "image": image, "text": words, "replaces": self.planned(kind)}
+
+    async def publish_draft(self, num: str) -> bool:
+        """Если рубрика на сегодня ещё не вышла, ручной пост выходит вместо неё, иначе дополнительно."""
+        d = self.drafts.pop(num, None)                         # второе нажатие черновика уже не найдёт
+        if not d:
+            return False
+        now = dbm.now()
+        day, slot = now.date().isoformat(), d["kind"] if self.planned(d["kind"]) else "manual-" + num
+        if not self._claim(day, slot, d["kind"], d["cards"], now):
+            slot = "manual-" + num                             # расписание успело раньше
+            self._claim(day, slot, d["kind"], d["cards"], now)
+        try:
+            await self._deliver(day, slot, self.config()["channel"], d["image"], d["words"])
+        except NotSent:
+            self.drafts[num] = d
+            raise
+        return True
+
+    def _claim(self, day, slot, kind, cards, now) -> bool:
+        """Сначала занимаем место в базе, потом отправляем. Так двойного поста не будет даже при сбое."""
+        return bool(self.db.c.execute("INSERT OR IGNORE INTO posts(day,slot,kind,cards,status,created) VALUES(?,?,?,?,?,?)",
+                                      (day, slot, kind, ",".join(cards), "sending", now.isoformat())).rowcount)
+
+    async def _deliver(self, day, slot, channel, image, words):
+        try:
+            await self.send(channel, image, words)
+        except NotSent:
+            self.db.c.execute("DELETE FROM posts WHERE day=? AND slot=?", (day, slot))
+            raise
+        self.db.c.execute("UPDATE posts SET status='sent' WHERE day=? AND slot=?", (day, slot))
+
     async def publish(self, kind: str) -> bool:
         now = dbm.now()
         day, channel = now.date().isoformat(), self.config()["channel"]
         cards, image, words = await self.make(kind)
-        # Сначала занимаем место в базе, потом отправляем. Так двойного поста не будет даже при сбое
-        if not self.db.c.execute("INSERT OR IGNORE INTO posts(day,slot,kind,cards,status,created) VALUES(?,?,?,?,?,?)",
-                                 (day, kind, kind, ",".join(cards), "sending", now.isoformat())).rowcount:
+        if not self._claim(day, kind, kind, cards, now):
             return False
-        try:
-            await self.send(channel, image, words)
-        except NotSent:
-            self.db.c.execute("DELETE FROM posts WHERE day=? AND slot=?", (day, kind))
-            raise
-        self.db.c.execute("UPDATE posts SET status='sent' WHERE day=? AND slot=?", (day, kind))
+        await self._deliver(day, kind, channel, image, words)
         return True
 
     async def step(self):
