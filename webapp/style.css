@@ -39,6 +39,8 @@ button { cursor: pointer; border: 0; background: none; }
 
 /* Карта */
 .card { position: relative; aspect-ratio: 2/3; border-radius: 7%/4.7%; perspective: 900px; }
+.card .tilt { position: absolute; inset: 0; transform-style: preserve-3d; }
+.card img { pointer-events: none; }
 .card .in { position: absolute; inset: 0; transform-style: preserve-3d; transition: transform .8s cubic-bezier(.3, .1, .2, 1); }
 .card .side { position: absolute; inset: 0; border-radius: inherit; overflow: hidden; backface-visibility: hidden;
   -webkit-backface-visibility: hidden; background: #150a2c; box-shadow: 0 0 0 1px #5f3a92, 0 8px 22px #0b0318b3; }
@@ -49,11 +51,12 @@ button { cursor: pointer; border: 0; background: none; }
 .card.rev .front > * { transform: rotate(180deg); }
 
 /* Главный экран */
-.fan { position: relative; height: 218px; margin: 0 -18px 14px; overflow: hidden;
-  -webkit-mask: linear-gradient(#000 62%, transparent 98%); mask: linear-gradient(#000 62%, transparent 98%); }
-.fan .card { position: absolute; width: 118px; left: calc(50% - 59px); top: 22px; transform-origin: 50% 190%;
-  transform: rotate(calc(var(--i) * 18deg)); animation: fan 1.1s cubic-bezier(.2, .8, .2, 1) both; }
-@keyframes fan { from { transform: rotate(0); } }
+.wheel { position: relative; height: 218px; margin: 0 -18px 14px; overflow: hidden; touch-action: pan-y; cursor: grab; user-select: none; -webkit-user-select: none;
+  -webkit-mask: linear-gradient(90deg, transparent, #000 16%, #000 84%, transparent); mask: linear-gradient(90deg, transparent, #000 16%, #000 84%, transparent); }
+.wheel:active { cursor: grabbing; }
+.wheel:focus-visible { outline-offset: -4px; }
+.wheel .card { position: absolute; width: 124px; left: calc(50% - 62px); top: 16px; will-change: transform; }
+.wheel .shade { position: absolute; inset: -1px; border-radius: 8px; background: #1b0b33; opacity: 0; pointer-events: none; }
 .hello { text-align: center; margin-bottom: 22px; }
 .hello p { margin-top: 8px; color: #e4d8f5; }
 .spreads { display: grid; gap: 10px; }
@@ -121,7 +124,7 @@ textarea:focus-visible, input:focus-visible { outline-offset: 0; }
 .person { display: grid; grid-template-columns: 1fr auto; gap: 10px; align-items: center; padding: 12px 0; border-bottom: 1px solid #46276f; overflow-wrap: anywhere; }
 
 #zoom { margin: auto; border: 0; padding: 0; background: none; width: min(78vw, 340px); text-align: center; color: var(--pale); overflow: visible; }
-#zoom::backdrop { background: #0d0419e6; }
+#zoom::backdrop { background: #0d0419f5; }
 #zoom h2 { margin-top: 16px; }
 #toast { position: fixed; left: 18px; right: 18px; bottom: 100px; margin: auto; max-width: 420px; padding: 13px 18px; border-radius: 14px; background: var(--pale);
   color: #241003; text-align: center; opacity: 0; transform: translateY(10px); transition: .25s; pointer-events: none; z-index: 9; }
@@ -149,9 +152,25 @@ textarea:focus-visible, input:focus-visible { outline-offset: 0; }
   background: repeating-linear-gradient(118deg, #ffd98a 0, #ff9ec4 7%, #c48bff 14%, #7f9bff 21%, #6fe3ff 28%, #8dffd2 34%, #fff 38%, #f6e2ae 42%, #ffd98a 48%); }
 .foil .tint { inset: 0; background: #1a0d36; mix-blend-mode: lighten; }
 .foil.photo .shine { mix-blend-mode: soft-light; opacity: .55; }
-@keyframes foil { to { transform: translate3d(14%, 6%, 0); } }
-.fan .card .shine, .stage > .card .shine, #zoom .shine { animation: foil 9s ease-in-out infinite alternate; }
-/* Невидимая сторона карты не анимируется */
-.card.open .back .shine, .card:not(.open) .front .shine { animation: none !important; }
-.card:nth-child(2) .shine { animation-delay: -3s !important; } .card:nth-child(3) .shine { animation-delay: -6s !important; }
-.card:nth-child(4) .shine { animation-delay: -1.5s !important; } .card:nth-child(5) .shine { animation-delay: -4.5s !important; }
+/* Блик: золотисто-фиолетовая полоса света. Двигает её motion.js вслед за наклоном */
+.foil .glare { inset: 0 -40%; opacity: 0; mix-blend-mode: color-dodge;
+  /* color-dodge по тёмно-фиолетовому фону: из этих оттенков получается сиреневый, золото и снова сиреневый */
+  background: linear-gradient(112deg, transparent 22%, #5c5236 34%, #a8b43c 44%, #ccd66e 50%, #96905e 57%, #54503c 67%, transparent 79%); }
+.lite .glare, .thumbs .glare, .deck .glare { display: none; }
+
+/* Открытые карты */
+.stage > .card { touch-action: pan-y; cursor: pointer; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
+#zoom { width: min(78vw, 340px, calc((100vh - 200px) * .666)); }
+#zoom .card { touch-action: none; cursor: grab; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
+.zoom-row { display: flex; gap: 10px; justify-content: center; margin: 14px -30px 0; }
+
+/* Нижняя панель */
+.status { text-align: center; font-size: 13px; line-height: 18px; color: var(--lilac); margin-bottom: 7px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.dock { pointer-events: none; padding: 26px 18px calc(12px + env(safe-area-inset-bottom)); background: linear-gradient(transparent, var(--night) 24px); }
+.dock > * { pointer-events: auto; }
+@media (max-height: 640px) {
+  .top { margin-bottom: 0; }
+  .dock .gold { min-height: 48px; padding: 8px 20px; }
+  .hello { margin-bottom: 16px; }
+  .hello h1 { font-size: 32px; }
+}

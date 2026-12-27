@@ -40,36 +40,51 @@ function toast(text) {
   clearTimeout(toastT); toastT = setTimeout(() => t.classList.remove('on'), 3200);
 }
 const buzz = kind => { if (inTg && tg.isVersionAtLeast('6.1')) tg.HapticFeedback.impactOccurred(kind); };
+const isMajor = c => c.id.startsWith('major');
 const nameOf = c => S.deck[c.id].name + (c.reversed ? ', перевёрнутая' : '');
 
 /* ---------- карта ---------- */
 function side(cls, src, svg) {
   // .foil: рисунок, поверх него бегущий перелив цвета
-  const drawn = () => { const f = h('div.foil'); f.innerHTML = svg + '<i class="shine"></i><i class="tint"></i>'; return f; };
+  const drawn = () => { const f = h('div.foil'); f.innerHTML = svg + '<i class="shine"></i><i class="tint"></i><i class="glare"></i>'; return f; };
   const el = h('div.side.' + cls);
-  el.append(src ? h('div.foil.photo', null, h('img', { src, alt: '', onerror() { el.replaceChildren(drawn()); } }), h('i.shine')) : drawn());
+  el.append(src ? h('div.foil.photo', null, h('img', { src, alt: '', onerror() { el.replaceChildren(drawn()); } }), h('i.shine'), h('i.glare')) : drawn());
   return el;
 }
 function card(c, open = false) {
-  const el = h('div.card', null, h('div.in', null,
+  // .tilt наклоняется за пальцем, .in внутри него переворачивается
+  const el = h('div.card', null, h('div.tilt', null, h('div.in', null,
     side('back', S.images.back, Cards.back),
-    c && side('front', S.images[c.id], Cards.face(S.deck[c.id]))));
+    c && side('front', S.images[c.id], Cards.face(S.deck[c.id])))));
   el.classList.toggle('open', open);
   el.classList.toggle('rev', !!c?.reversed);
   return el;
 }
 function zoom(c) {
   const d = document.getElementById('zoom');
-  d.replaceChildren(card(c, true), h('h2', null, nameOf(c)));
-  d.onclick = () => d.close();
+  const el = card(c, true);
+  const turn = h('button.line', { onclick: () => Motion.flip(el) }, 'Перевернуть');
+  d.replaceChildren(el, h('h2', null, nameOf(c)), h('div.zoom-row', null, turn, h('button.line', { onclick: () => d.close() }, 'Закрыть')));
+  d.onclick = e => { if (e.target === d) d.close(); };
+  d.onclose = () => { d.replaceChildren(); Motion.wake(); };
+  Motion.hold(el, isMajor(c));
   d.showModal();
+  turn.focus({ preventScroll: true });
+  Motion.wake();
 }
 const mini = id => h(`div.mini.n${S.spreads[id].positions.length}.${id}`, null, S.spreads[id].positions.map(() => h('i')));
 
 /* ---------- экраны ---------- */
+const dockSize = new ResizeObserver(([e]) => { $app.style.paddingBottom = e.target.offsetHeight + 12 + 'px'; });
 function show(back, ...kids) {
   screenId++;
+  document.getElementById('zoom').close();
   $app.replaceChildren(...kids.filter(Boolean));
+  // Место под нижнюю панель берётся по её настоящей высоте, чтобы она ничего не закрывала
+  dockSize.disconnect();
+  const dock = $app.querySelector('.dock');
+  $app.style.paddingBottom = dock ? '' : '40px';
+  if (dock) dockSize.observe(dock);
   scrollTo(0, 0);
   if (inTg && tg.isVersionAtLeast('6.1')) {
     tg.BackButton.offClick(show.back); show.back = back || (() => {});
@@ -83,15 +98,14 @@ const top_ = (back, ...right) => h('div.top', null,
 function home() {
   const { me } = S;
   const major = Object.keys(S.deck).filter(k => k.startsWith('major'));
-  const faces = [18, 17, 19].map(i => ({ id: major[i] }));
-  const fan = [null, faces[0], faces[1], faces[2], null].map((c, i) => {
-    const el = card(c, !!c); el.style.setProperty('--i', i - 2); el.style.zIndex = 5 - Math.abs(i - 2); return el;
-  });
+  const ring = [18, 17, 19, 21, 10, 6, 2, 9, 0].map(i => ({ id: major[i] }));       // карты карусели
+  const wheelCards = ring.map(c => { const el = card(c, true); el.querySelector('.back').remove(); el.append(h('i.shade')); return el; });
+  const wheel = h('div.wheel', { tabIndex: 0, role: 'group', ariaLabel: 'Карусель карт. Стрелки листают, Enter открывает карту' }, wheelCards);
   const status = me.credits ? `Доступно раскладов: ${me.credits + (me.free ? 1 : 0)}`
-    : me.free ? 'Сегодня один расклад бесплатно' : `Бесплатный вернётся в полночь по Москве. Сейчас ${me.price} ⭐`;
+    : me.free ? 'Сегодня один расклад бесплатно' : `Сейчас ${me.price} ⭐, бесплатно с 00:00 по Москве`;
   show(null,
     top_(null, me.admin && h('button.link', { onclick: admin }, 'Админка'), h('button.link', { onclick: history_ }, 'Мои расклады')),
-    h('div.fan', { ariaHidden: 'true' }, fan),
+    wheel,
     h('div.hello', null, h('h1', null, 'Что я умею'), h('p', null, 'Задай вопрос, вытяни карты и получи толкование под свою ситуацию.')),
     h('div.spreads', null, Object.entries(S.spreads).map(([id, s]) =>
       h('button.spread', { onclick: () => { draft.spread = id; ask(); } }, mini(id),
@@ -100,8 +114,9 @@ function home() {
       h('div', null, h('h3', null, 'Один расклад в день бесплатно'), h('p', null, `Каждый следующий стоит ${me.price} ⭐. Купленный расклад не сгорает.`)),
       h('div', null, h('h3', null, 'Карты выбирает случай'), h('p', null, 'Колода из 78 карт перемешивается заново перед каждым раскладом. Нейросеть только толкует то, что выпало.')),
       h('p.small', null, 'Расклады носят развлекательный характер и не заменяют консультацию специалиста.')),
-    h('div.dock', null, h('p.small.dim', { style: 'text-align:center;margin-bottom:8px' }, status),
+    h('div.dock', null, h('p.status', null, status),
       h('button.gold', { onclick: ask }, 'Сделать расклад')));
+  Motion.carousel(wheel, wheelCards, 1, i => zoom(ring[i]));
 }
 
 function ask() {
@@ -194,8 +209,8 @@ async function reading(r, animate) {
     el.style.cssText = `--x:${x}%;--y:${y}px;--w:${n === 1 ? w + 'px' : `min(${w}px,29vw)`}`;
     el.classList.toggle('wait0', animate);
     el.role = 'button'; el.tabIndex = 0; el.ariaLabel = nameOf(c);
-    el.onclick = () => el.classList.contains('open') && zoom(c);
-    el.onkeydown = e => e.key === 'Enter' && el.onclick();
+    if (animate) el.dataset.locked = 1;
+    Motion.hold(el, isMajor(c), () => zoom(c));
     return el;
   });
   const stage = h('div.stage', null, cards);
@@ -223,6 +238,7 @@ async function reading(r, animate) {
     stage.classList.add('done');
     for (const el of cards) { el.classList.add('open'); buzz('medium'); await sleep(420); }
     await sleep(500);
+    for (const el of cards) delete el.dataset.locked;
   } else stage.classList.add('done');
   if (id === screenId) fill(out, r, text, id);
 }
