@@ -1,21 +1,22 @@
 """HTTP API мини-аппа и раздача статики."""
 import asyncio
+import hmac
 import json
 import logging
 
 from fastapi import Depends, FastAPI, HTTPException, Request
-from fastapi.responses import HTMLResponse
+from fastapi.responses import FileResponse, HTMLResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from . import llm
+from . import llm, share
 from .auth import check_init_data
 from .config import ROOT
 from .db import NeedPayment
 from .deck import DECK, SPREADS, draw
 
 log = logging.getLogger("tarot.api")
-IMG_EXT = (".webp", ".png", ".jpg", ".jpeg")
+IMG_EXT = share.IMG_EXT
 VIDEO_EXT = (".mp4", ".webm")
 
 
@@ -26,6 +27,15 @@ class NewReading(BaseModel):
 
 class Price(BaseModel):
     price: int = Field(ge=1, le=10000)
+
+
+class TokenPrices(BaseModel):
+    input: float = Field(ge=0, le=100000)
+    output: float = Field(ge=0, le=100000)
+
+
+class Share(BaseModel):
+    show_question: bool = False
 
 
 class Grant(BaseModel):
@@ -46,9 +56,19 @@ def find_assets(folder: str, exts: tuple) -> dict:
     return out
 
 
-def create_app(cfg, db, make_invoice=None) -> FastAPI:
+def create_app(cfg, db, make_invoice=None, send_share=None, bot_name=None) -> FastAPI:
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
     locks: dict = {}
+    share_dir = cfg.db_path.parent / "share"
+    secret = cfg.bot_token or "dev"
+
+    async def ref_link(uid: int):
+        """Личная ссылка на бота. None, если Telegram сейчас не отвечает: приложение откроется и без неё."""
+        try:
+            return f"https://t.me/{await bot_name()}?start=ref_{uid}" if bot_name else None
+        except Exception as e:
+            log.warning("Не узнал имя бота: %s", e)
+            return None
 
     def current_user(request: Request) -> dict:
         if cfg.dev:
@@ -81,7 +101,7 @@ def create_app(cfg, db, make_invoice=None) -> FastAPI:
         except (OSError, ValueError):
             log.exception("scene.json не прочитан, беру настройки по умолчанию")
             scene = {}
-        return {"me": me_view(user["id"], user["admin"]), "deck": DECK, "spreads": SPREADS,
+        return {"me": me_view(user["id"], user["admin"]), "share_link": await ref_link(user["id"]), "deck": DECK, "spreads": SPREADS,
                 "images": find_assets("cards", IMG_EXT),
                 "scene": {**scene, "video": find_assets("video", VIDEO_EXT).get("hands")}}
 
@@ -113,7 +133,7 @@ def create_app(cfg, db, make_invoice=None) -> FastAPI:
                     raise fail(404, "reading", "Расклад не найден.")
                 if not r["text"]:
                     try:
-                        text = await llm.interpret(cfg, r)
+                        text = await llm.interpret(cfg, r, lambda u: db.add_usage(rid, cfg.ai_model, u))
                     except llm.LLMError:
                         raise fail(502, "llm", "Толкование не пришло. Карты сохранены, "
                                                "повторный запрос бесплатный.") from None
@@ -123,6 +143,38 @@ def create_app(cfg, db, make_invoice=None) -> FastAPI:
         finally:
             if not lock.locked():
                 locks.pop(rid, None)
+
+    @app.post("/api/readings/{rid}/share")
+    async def share_reading(rid: int, body: Share, user: dict = Depends(current_user)):
+        r = db.reading(rid, user["id"])
+        if not r:
+            raise fail(404, "reading", "Расклад не найден.")
+        if not r["text"]:
+            raise fail(409, "no_text", "Сначала получи толкование, потом можно делиться.")
+        link = await ref_link(user["id"])
+        if not link or not send_share:
+            raise fail(502, "share", "Не получилось подготовить сообщение.")
+        summary = llm.split_sections(r["text"], len(r["cards"]))["summary"]
+        try:
+            path = await asyncio.to_thread(share.cached, share_dir, r, await bot_name())
+            url = f"{cfg.webapp_url}/share/{rid}-{share.token(secret, rid)}.jpg?v={int(path.stat().st_mtime)}"
+            return {"id": await send_share(user["id"], url, share.caption(r, summary, body.show_question), link)}
+        except Exception as e:  # приложение в ответ предложит обычную ссылку
+            log.warning("Не подготовил сообщение «Поделиться»: %r", e)
+            raise fail(502, "share", "Не получилось подготовить сообщение.") from None
+
+    # Открыта без входа: картинку скачивает сам Telegram. Вопроса на ней нет, адрес не подобрать
+    @app.get("/share/{name}")
+    async def share_image(name: str):
+        rid, _, sign = name.removesuffix(".jpg").partition("-")
+        if not rid.isdecimal() or len(rid) > 15 or not hmac.compare_digest(
+                share.token(secret, int(rid)).encode(), sign.encode()):
+            raise fail(404, "image", "Картинка не найдена.")
+        r = db.reading_any(int(rid))
+        if not r or not bot_name:
+            raise fail(404, "image", "Картинка не найдена.")
+        path = await asyncio.to_thread(share.cached, share_dir, r, await bot_name())
+        return FileResponse(path, media_type="image/jpeg")
 
     @app.get("/api/readings")
     async def history(before: int = 0, user: dict = Depends(current_user)):
@@ -138,13 +190,26 @@ def create_app(cfg, db, make_invoice=None) -> FastAPI:
 
     @app.get("/api/admin/stats")
     async def stats(user: dict = Depends(admin)):
-        return {**db.stats(), "price": db.price, "images": len(DECK.keys() & find_assets("cards", IMG_EXT).keys()),
+        return {**db.stats(), "price": db.price, "token_prices": db.token_prices, "money": db.money(), "images": len(DECK.keys() & find_assets("cards", IMG_EXT).keys()),
                 "video": "hands" in find_assets("video", VIDEO_EXT)}
 
     @app.post("/api/admin/price")
     async def set_price(body: Price, user: dict = Depends(admin)):
         db.set_price(body.price)
         return {"price": db.price}
+
+    @app.post("/api/admin/token-prices")
+    async def set_token_prices(body: TokenPrices, user: dict = Depends(admin)):
+        db.set_token_prices(body.input, body.output)
+        return {"token_prices": db.token_prices, "money": db.money()}
+
+    @app.get("/api/admin/balance")
+    async def balance(user: dict = Depends(admin)):
+        try:
+            return {"balance": await asyncio.to_thread(llm.get_balance, cfg) if cfg.ai_key else None, "error": None}
+        except llm.LLMError as e:
+            log.warning("Баланс ProxyAPI не получен: %s", e)
+            return {"balance": None, "error": "Не получен. Включи «Запрос баланса» в настройках ключа ProxyAPI."}
 
     @app.get("/api/admin/users")
     async def users(q: str = "", offset: int = 0, user: dict = Depends(admin)):

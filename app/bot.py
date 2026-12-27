@@ -1,10 +1,11 @@
 """Telegram-бот: приветствие, кнопка мини-аппа, оплата Stars, возвраты."""
 import logging
+import re
 
 from aiogram import Bot, Dispatcher, F, Router
 from aiogram.exceptions import TelegramBadRequest, TelegramRetryAfter
 from aiogram.filters import Command, CommandObject, CommandStart
-from aiogram.types import (BotCommand, InlineKeyboardButton, InlineKeyboardMarkup, LabeledPrice,
+from aiogram.types import (BotCommand, InlineKeyboardButton, InlineKeyboardMarkup, InlineQueryResultPhoto, LabeledPrice,
                            MenuButtonWebApp, Message, PreCheckoutQuery, WebAppInfo)
 
 log = logging.getLogger("tarot.bot")
@@ -30,6 +31,28 @@ async def make_invoice(bot: Bot, price: int) -> str:
         provider_token="", currency="XTR", prices=[LabeledPrice(label="Расклад", amount=price)])
 
 
+async def send_share(bot: Bot, user_id: int, photo: str, caption: str, link: str) -> str:
+    """Готовит сообщение, которое пользователь отправит другу из мини-аппа. Возвращает номер для shareMessage."""
+    ready = await bot.save_prepared_inline_message(
+        user_id=user_id,
+        result=InlineQueryResultPhoto(
+            id="reading", photo_url=photo, thumbnail_url=photo, photo_width=1080, photo_height=1350, caption=caption,
+            reply_markup=InlineKeyboardMarkup(inline_keyboard=[[
+                InlineKeyboardButton(text="Сделать свой расклад", url=link)]])),
+        allow_user_chats=True, allow_group_chats=True, allow_channel_chats=True)
+    return ready.id
+
+
+async def bot_name(bot: Bot) -> str:
+    return (await bot.me()).username  # get_me, ответ запоминается
+
+
+def parse_ref(args):
+    """/start ref_123 → 123"""
+    m = re.fullmatch(r"ref_([0-9]{1,15})", args or "")
+    return int(m[1]) if m else None
+
+
 def build(cfg, db):
     bot, dp, r = Bot(cfg.bot_token), Dispatcher(), Router()
     dp.include_router(r)
@@ -39,8 +62,8 @@ def build(cfg, db):
             InlineKeyboardButton(text=text, web_app=WebAppInfo(url=cfg.webapp_url + "/" + hash_))]])
 
     @r.message(CommandStart())
-    async def start(m: Message):
-        db.touch_user(m.from_user.id, m.from_user.full_name, m.from_user.username or "")
+    async def start(m: Message, command: CommandObject):
+        db.register(m.from_user.id, m.from_user.full_name, m.from_user.username or "", parse_ref(command.args))
         await m.answer(WELCOME.format(price=db.price), reply_markup=open_kb("Сделать расклад"))
 
     @r.message(Command("admin"), F.from_user.id.in_(cfg.admin_ids))

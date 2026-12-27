@@ -18,6 +18,9 @@ CREATE INDEX IF NOT EXISTS readings_user ON readings(user_id, id);
 CREATE TABLE IF NOT EXISTS payments(
   charge_id TEXT PRIMARY KEY, user_id INTEGER NOT NULL, stars INTEGER NOT NULL,
   refunded INTEGER NOT NULL DEFAULT 0, created TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS usage(
+  id INTEGER PRIMARY KEY AUTOINCREMENT, reading_id INTEGER NOT NULL, model TEXT NOT NULL,
+  tokens_in INTEGER NOT NULL, tokens_out INTEGER NOT NULL, cost_rub REAL, created TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT NOT NULL);
 """
 
@@ -39,6 +42,10 @@ class DB:
         self.c.execute("PRAGMA journal_mode=WAL")
         self.c.executescript(SCHEMA)
         self.c.execute("INSERT OR IGNORE INTO settings VALUES('price', ?)", (str(default_price),))
+        # База от прошлой версии бота: добавляем колонку, данные не трогаем
+        if "referrer" not in [r["name"] for r in self.all("PRAGMA table_info(users)")]:
+            self.c.execute("ALTER TABLE users ADD COLUMN referrer INTEGER")
+        self.c.execute("CREATE INDEX IF NOT EXISTS users_referrer ON users(referrer)")
 
     @contextmanager
     def tx(self):
@@ -67,6 +74,14 @@ class DB:
 
     def user(self, uid: int):
         return self.one("SELECT * FROM users WHERE id=?", uid)
+
+    def register(self, uid: int, name="", username="", referrer=None) -> dict:
+        """Вход через /start. Пригласившего запоминает только у новых и только если он сам есть в боте."""
+        new = self.user(uid) is None
+        self.touch_user(uid, name, username)
+        if new and referrer and referrer != uid and self.user(referrer):
+            self.c.execute("UPDATE users SET referrer=? WHERE id=?", (referrer, uid))
+        return self.user(uid)
 
     @staticmethod
     def free_left(user: dict) -> bool:
@@ -98,6 +113,13 @@ class DB:
 
     def reading(self, rid: int, uid: int):
         return self._reading(self.one("SELECT * FROM readings WHERE id=? AND user_id=?", rid, uid))
+
+    def reading_any(self, rid: int):
+        return self._reading(self.one("SELECT * FROM readings WHERE id=?", rid))
+
+    def add_usage(self, rid: int, model: str, u: dict):
+        self.c.execute("INSERT INTO usage(reading_id,model,tokens_in,tokens_out,cost_rub,created) VALUES(?,?,?,?,?,?)",
+                       (rid, model, u["in"], u["out"], u["cost"], now().isoformat()))
 
     def save_text(self, rid: int, text: str):
         self.c.execute("UPDATE readings SET text=? WHERE id=?", (text, rid))
@@ -136,6 +158,31 @@ class DB:
     def set_price(self, v: int):
         self.c.execute("UPDATE settings SET value=? WHERE key='price'", (str(v),))
 
+    @property
+    def token_prices(self) -> dict:
+        s = {r["key"]: float(r["value"]) for r in self.all("SELECT * FROM settings WHERE key LIKE 'token_%'")}
+        return {"input": s.get("token_in", 0), "output": s.get("token_out", 0)}
+
+    def set_token_prices(self, inp: float, out: float):
+        with self.tx():
+            for k, v in (("token_in", inp), ("token_out", out)):
+                self.c.execute("INSERT OR REPLACE INTO settings VALUES(?,?)", (k, str(v)))
+
+    def money(self) -> dict:
+        """Доход в звёздах и расход на нейросеть в рублях за одни и те же периоды."""
+        p, today = self.token_prices, now().date()
+        out = {}
+        for name, since in (("today", today.isoformat()), ("month", (today - timedelta(days=29)).isoformat()), ("all", "")):
+            # Точная стоимость от ProxyAPI, а если её в ответе не было, то токены по ценам из админки
+            c = self.one("""SELECT COALESCE(SUM(COALESCE(cost_rub, (tokens_in*? + tokens_out*?)/1e6)),0) rub,
+              COALESCE(SUM(tokens_in),0) tokens_in, COALESCE(SUM(tokens_out),0) tokens_out,
+              COUNT(DISTINCT reading_id) readings, COALESCE(SUM(cost_rub IS NULL),0) estimated
+              FROM usage WHERE created>=?""", p["input"], p["output"], since)
+            c["stars"] = self.one("SELECT COALESCE(SUM(stars),0) s FROM payments WHERE refunded=0 AND created>=?",
+                                  since)["s"]
+            out[name] = c
+        return out
+
     def grant(self, uid: int, n: int) -> bool:
         return bool(self.c.execute("UPDATE users SET credits=credits+? WHERE id=?", (n, uid)).rowcount)
 
@@ -152,6 +199,7 @@ class DB:
         q = q.strip().lstrip("@")
         return self.all("""SELECT u.id,u.name,u.username,u.credits,
           (SELECT COUNT(*) FROM readings r WHERE r.user_id=u.id) readings,
-          (SELECT COALESCE(SUM(stars),0) FROM payments p WHERE p.user_id=u.id AND refunded=0) stars
+          (SELECT COALESCE(SUM(stars),0) FROM payments p WHERE p.user_id=u.id AND refunded=0) stars,
+          (SELECT COUNT(*) FROM users f WHERE f.referrer=u.id) invited
           FROM users u WHERE ?='' OR CAST(u.id AS TEXT)=? OR instr(lower(u.username),lower(?)) OR instr(u.name,?)
           ORDER BY u.created DESC LIMIT ? OFFSET ?""", q, q, q, q, limit, offset)

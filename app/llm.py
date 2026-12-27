@@ -38,13 +38,25 @@ def build_messages(reading: dict) -> list:
     ]
 
 
-def _post(url: str, key: str, body: dict) -> str:
+def parse_usage(answer: dict):
+    """Токены и стоимость из ответа. ProxyAPI сам присылает точную сумму списания в cost_rub."""
+    u = answer.get("usage")
+    if not isinstance(u, dict):
+        return None
+    cost = u.get("cost_rub")
+    return {"in": int(u.get("prompt_tokens") or 0), "out": int(u.get("completion_tokens") or 0),
+            "cost": float(cost) if isinstance(cost, (int, float)) else None}
+
+
+def _post(url: str, key: str, body: dict) -> tuple:
+    """Возвращает (текст, расход токенов)."""
     req = urllib.request.Request(
         url + "/chat/completions", data=json.dumps(body).encode(),
         headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"})
     try:
         with urllib.request.urlopen(req, timeout=90) as r:
-            text = json.load(r)["choices"][0]["message"]["content"]
+            answer = json.load(r)
+            text, usage = answer["choices"][0]["message"]["content"], parse_usage(answer)
     except urllib.error.HTTPError as e:
         answer = e.read()[:500].decode("utf-8", "replace")
         reason = FATAL.get(e.code)
@@ -53,12 +65,26 @@ def _post(url: str, key: str, body: dict) -> str:
         raise err from e
     except (OSError, ValueError, KeyError, IndexError, TypeError) as e:
         raise LLMError(repr(e)) from e
-    if not text or not text.strip():
-        raise LLMError("пустой ответ")
-    return text.strip()
+    return (text or "").strip(), usage
 
 
-async def interpret(cfg, reading: dict) -> str:
+def get_balance(cfg):
+    """Остаток на балансе ProxyAPI или None, если бот подключён к другому сервису."""
+    host = "https://api.proxyapi.ru"
+    if cfg.ai_url != host and not cfg.ai_url.startswith(host + "/"):
+        return None
+    req = urllib.request.Request(host + "/proxyapi/balance", headers={"Authorization": f"Bearer {cfg.ai_key}"})
+    try:
+        with urllib.request.urlopen(req, timeout=10) as r:
+            return float(json.load(r)["balance"])
+    except urllib.error.HTTPError as e:
+        answer = e.read()[:300].decode("utf-8", "replace")
+        raise LLMError(f"HTTP {e.code}: {answer}") from e
+    except (OSError, ValueError, KeyError, TypeError) as e:
+        raise LLMError(repr(e)) from e
+
+
+async def interpret(cfg, reading: dict, on_usage=lambda usage: None) -> str:
     if cfg.dev and not cfg.ai_key:
         await asyncio.sleep(1.5)
         lines = [f"[{i}] {DECK[c['id']]['name']}. Здесь будет толкование от нейросети."
@@ -69,7 +95,12 @@ async def interpret(cfg, reading: dict) -> str:
         body["reasoning_effort"] = "none"  # без скрытых рассуждений: быстрее и дешевле
     for attempt in (1, 2):
         try:
-            return await asyncio.to_thread(_post, cfg.ai_url, cfg.ai_key, body)
+            text, usage = await asyncio.to_thread(_post, cfg.ai_url, cfg.ai_key, body)
+            if usage:
+                on_usage(usage)  # за пустой ответ деньги тоже списываются
+            if not text:
+                raise LLMError("пустой ответ")
+            return text
         except LLMError as e:
             if e.fatal:
                 log.error("Нейросеть не ответила: %s", e)

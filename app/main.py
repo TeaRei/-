@@ -35,7 +35,8 @@ async def run(cfg):
     # При остановке хостингом uvicorn завершается сам, а мы успеваем закрыть соединение с Telegram
     signal.signal(signal.SIGTERM, lambda *_: None)
     try:
-        web = create_app(cfg, db, lambda price: tg.make_invoice(bot, price))
+        web = create_app(cfg, db, lambda price: tg.make_invoice(bot, price),
+                         lambda *a: tg.send_share(bot, *a), lambda: tg.bot_name(bot))
         tasks = [asyncio.create_task(serve(web, cfg)),
                  asyncio.create_task(dp.start_polling(bot, handle_signals=False))]
         # Описание и кнопка ставятся параллельно, чтобы не задерживать запуск

@@ -234,12 +234,37 @@ async function fill(out, r, text, id) {
       ...r.cards.map((c, i) => h('div', null, h('span.pos', null, S.spreads[r.spread].positions[i]), h('h3', null, nameOf(c)),
         result.cards[i] && h('p', null, result.cards[i]))),
       h('div.total', null, h('h2', null, 'Общий смысл'), h('p', null, result.summary)),
+      shareBox(r),
       h('button.gold', { onclick: ask }, 'Новый расклад'));
   } catch (e) {
     if (id !== screenId) return;
     out.replaceChildren(h('div.fail', null, h('p', null, e.message || 'Толкование не пришло.'),
       h('button.line', { onclick: () => fill(out, r, api(`/readings/${r.id}/interpret`, {}), id) }, 'Получить толкование')));
   }
+}
+
+/* ---------- поделиться ---------- */
+function shareBox(r) {
+  const show = h('input', { type: 'checkbox', id: 'show-question' });
+  const btn = h('button.line.wide', { onclick: () => share(r, show.checked, btn) }, 'Поделиться');
+  return h('div.share', null, btn, r.question && h('label.check', { htmlFor: 'show-question' }, show, 'Показать мой вопрос'));
+}
+// Запасной способ для старых версий Telegram: обычный выбор чата со ссылкой на бота
+function shareLink() {
+  if (!inTg || !S.share_link) return toast('Поделиться можно из Telegram.');
+  tg.openTelegramLink('https://t.me/share/url?url=' + encodeURIComponent(S.share_link)
+    + '&text=' + encodeURIComponent('Я сделал расклад таро в этом боте. Попробуй и ты, один расклад в день бесплатно.'));
+}
+async function share(r, showQuestion, btn) {
+  if (!inTg || !tg.isVersionAtLeast('8.0')) return shareLink();
+  btn.disabled = true; btn.textContent = 'Готовлю картинку…';
+  try {
+    const { id } = await api(`/readings/${r.id}/share`, { show_question: showQuestion });
+    tg.shareMessage(id, sent => sent && toast('Расклад отправлен'));
+  } catch (e) {
+    console.error(e);
+    e.code === 'share' ? shareLink() : toast(e.message || 'Не получилось поделиться. Попробуй ещё раз.');
+  } finally { btn.disabled = false; btn.textContent = 'Поделиться'; }
 }
 
 /* ---------- история ---------- */
@@ -276,6 +301,28 @@ async function admin() {
     if (!Number.isInteger(v) || v < 1 || v > 10000) return toast('Цена от 1 до 10 000 звёзд, целым числом.');
     try { S.me.price = (await api('/admin/price', { price: v })).price; toast(`Цена сохранена: ${v} ⭐`); } catch (e) { toast(e.message); }
   };
+  const rub = v => v.toLocaleString('ru', { minimumFractionDigits: 2, maximumFractionDigits: v && v < 1 ? 4 : 2 }) + ' ₽';
+  const money = h('div.panel');
+  function drawMoney(m) {
+    const row = (t, p) => h('tr', null, h('th', { scope: 'row' }, t), h('td', null, p.stars.toLocaleString('ru') + ' ⭐'), h('td', null, rub(p.rub)));
+    const a = m.all;
+    money.replaceChildren(h('table', null,
+      h('thead', null, h('tr', null, h('td'), h('th', { scope: 'col' }, 'Доход'), h('th', { scope: 'col' }, 'Нейросеть'))),
+      h('tbody', null, row('Сегодня', m.today), row('30 дней', m.month), row('Всё время', a))),
+      h('p.small.dim', null, a.readings ? `Одно толкование в среднем: ${rub(a.rub / a.readings)}. Токенов: ${a.tokens_in.toLocaleString('ru')} на входе, ${a.tokens_out.toLocaleString('ru')} на выходе.` : 'Расходы появятся после первого нового толкования.'),
+      ...(a.estimated ? [h('p.small.dim', null, `Запросов без точной суммы от ProxyAPI: ${a.estimated}. Они посчитаны по ценам за токены ниже.`)] : []),
+      balance);
+  }
+  const balance = h('p.small.dim');
+  drawMoney(st.money);
+  api('/admin/balance').then(b => { balance.textContent = b.error ? 'Баланс ProxyAPI: ' + b.error : b.balance == null ? '' : `Баланс ProxyAPI: ${rub(b.balance)}`; }).catch(() => {});
+  const tokenField = (id, v) => h('input', { id, type: 'text', inputMode: 'decimal', value: String(v).replace('.', ',') });
+  const tin = tokenField('token-in', st.token_prices.input), tout = tokenField('token-out', st.token_prices.output);
+  const saveTokens = async () => {
+    const [input, output] = [tin, tout].map(f => f.value.trim() === '' ? NaN : Number(f.value.trim().replace(',', '.')));
+    if (![input, output].every(v => v >= 0 && v <= 100000)) return toast('Впиши цены числом, например 26 или 1,3.');
+    try { drawMoney((await api('/admin/token-prices', { input, output })).money); toast('Цены за токены сохранены'); } catch (e) { toast(e.message); }
+  };
   const people = h('div'), more = h('button.line', { hidden: true, onclick: () => find(true) }, 'Показать ещё');
   let t, offset = 0, seq = 0;
   const q = h('input', { id: 'find', type: 'search', placeholder: 'Имя, @username или ID', ariaLabel: 'Найти пользователя',
@@ -292,7 +339,7 @@ async function admin() {
     } catch (e) { toast(e.message); }
   }
   function person(u) {
-    const info = h('span.small.dim'), draw = () => { info.textContent = `Раскладов: ${u.readings}. Потрачено: ${u.stars} ⭐. На счету: ${u.credits}`; };
+    const info = h('span.small.dim'), draw = () => { info.textContent = `Раскладов: ${u.readings}. Привёл: ${u.invited}. Потрачено: ${u.stars} ⭐. На счету: ${u.credits}`; };
     draw();
     const give = h('button.line', { onclick: async () => {
       give.disabled = true;
@@ -302,9 +349,14 @@ async function admin() {
     return h('div.person', null, h('div', null, h('div', null, u.name || u.id, u.username ? ` @${u.username}` : ''), info), give);
   }
   show(home, top_(home), h('h1', null, 'Админка'),
-    h('div.nums', null, num(st.stars, 'Звёзды за всё время'), num(st.stars_today, 'Звёзды сегодня'), num(st.payments, 'Оплаты'), num(st.readings, `Расклады, сегодня ${st.readings_today}`),
+    h('div.nums', null, num(st.payments, 'Оплаты'), num(st.readings, `Расклады, сегодня ${st.readings_today}`),
       num(st.users, `Пользователи, сегодня ${st.users_today}`), num(st.images, `Картинки карт из 78. Видео с руками: ${st.video ? 'есть' : 'нет'}`)),
-    h('div.panel', null, h('label', { htmlFor: 'price' }, 'Цена расклада в звёздах'), h('div.row', null, price, h('button.line', { onclick: savePrice }, 'Сохранить'))),
+    h('h2', { style: 'margin-bottom:12px' }, 'Доход и расход'), money,
+    h('h2', { style: 'margin-bottom:12px' }, 'Цена'),
+    h('div.panel', null, h('label', { htmlFor: 'price' }, 'Цена расклада в звёздах'), h('div.row', null, price, h('button.line', { onclick: savePrice }, 'Сохранить')),
+      h('p.small.dim', { style: 'margin:18px 0 4px' }, 'Цены нейросети за 1 млн токенов в рублях, из прайса ProxyAPI'),
+      h('div.pair', null, h('label', { htmlFor: 'token-in' }, 'Вход'), h('label', { htmlFor: 'token-out' }, 'Выход'), tin, tout),
+      h('button.line.wide', { onclick: saveTokens, style: 'margin-top:10px' }, 'Сохранить цены токенов')),
     h('h2', { style: 'margin-bottom:12px' }, 'Пользователи'), q, people, more);
   find();
 }
