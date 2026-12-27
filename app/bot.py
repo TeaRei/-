@@ -2,7 +2,7 @@
 import logging
 
 from aiogram import Bot, Dispatcher, F, Router
-from aiogram.exceptions import TelegramBadRequest
+from aiogram.exceptions import TelegramBadRequest, TelegramRetryAfter
 from aiogram.filters import Command, CommandObject, CommandStart
 from aiogram.types import (BotCommand, InlineKeyboardButton, InlineKeyboardMarkup, LabeledPrice,
                            MenuButtonWebApp, Message, PreCheckoutQuery, WebAppInfo)
@@ -16,6 +16,8 @@ DESCRIPTION = (
     "• Карта дня\n• Ответ на вопрос одной картой\n• Прошлое, настоящее, будущее\n"
     "• Подробный разбор на пять карт\n\n"
     "Один расклад в день бесплатно. Жми «Запустить».")
+SHORT_DESCRIPTION = "Расклады таро с толкованием. Один в день бесплатно."
+MENU_TEXT = "Расклад"
 WELCOME = (
     "Привет! Колода уже перемешана.\n\n"
     "Задай вопрос, вытяни карты и получи толкование. "
@@ -90,11 +92,40 @@ def build(cfg, db):
 
 
 async def setup(bot: Bot, cfg):
-    """Тексты и кнопка меню. Вручную в BotFather их настраивать не нужно."""
-    await bot.set_my_description(DESCRIPTION)
-    await bot.set_my_short_description("Расклады таро с толкованием. Один в день бесплатно.")
-    await bot.set_my_commands([BotCommand(command="start", description="Сделать расклад"),
-                               BotCommand(command="paysupport", description="Вопросы по оплате"),
-                               BotCommand(command="terms", description="Условия")])
-    await bot.set_chat_menu_button(
-        menu_button=MenuButtonWebApp(text="Расклад", web_app=WebAppInfo(url=cfg.webapp_url + "/")))
+    """Тексты и кнопка меню. Меняет только то, что отличается: Telegram ограничивает частоту таких запросов.
+
+    Любая неудача здесь попадает в лог, но бота не останавливает.
+    """
+    commands = [BotCommand(command="start", description="Сделать расклад"),
+                BotCommand(command="paysupport", description="Вопросы по оплате"),
+                BotCommand(command="terms", description="Условия")]
+    url = cfg.webapp_url + "/"
+
+    async def description():
+        if (await bot.get_my_description()).description != DESCRIPTION:
+            await bot.set_my_description(DESCRIPTION)
+
+    async def short_description():
+        if (await bot.get_my_short_description()).short_description != SHORT_DESCRIPTION:
+            await bot.set_my_short_description(SHORT_DESCRIPTION)
+
+    async def command_list():
+        now = [(c.command, c.description) for c in await bot.get_my_commands()]
+        if now != [(c.command, c.description) for c in commands]:
+            await bot.set_my_commands(commands)
+
+    async def menu_button():
+        now = await bot.get_chat_menu_button()
+        if not (isinstance(now, MenuButtonWebApp) and now.text == MENU_TEXT and now.web_app.url == url):
+            await bot.set_chat_menu_button(
+                menu_button=MenuButtonWebApp(text=MENU_TEXT, web_app=WebAppInfo(url=url)))
+
+    for title, step in (("описание", description), ("короткое описание", short_description),
+                        ("список команд", command_list), ("кнопку меню", menu_button)):
+        try:
+            await step()
+        except TelegramRetryAfter as e:
+            log.warning("Telegram просит подождать %s сек., %s обновлю при следующем запуске. Бот работает.",
+                        e.retry_after, title)
+        except Exception as e:  # тексты не важнее работающего бота
+            log.warning("Не получилось обновить %s: %s. Бот работает.", title, e)

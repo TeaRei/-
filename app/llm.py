@@ -12,8 +12,18 @@ from .deck import DECK, SPREADS
 log = logging.getLogger("tarot.llm")
 
 
+# Повтор тут не поможет, нужно менять настройки
+FATAL = {
+    401: "неверный ключ, проверь AI_API_KEY",
+    402: "на балансе ProxyAPI не хватает денег",
+    403: "модель или адрес не разрешены этому ключу. Разреши модель из AI_MODEL в настройках ключа "
+         "в кабинете ProxyAPI или впиши другую",
+    404: "неверный адрес или имя модели, проверь AI_BASE_URL и AI_MODEL",
+}
+
+
 class LLMError(Exception):
-    pass
+    fatal = False
 
 
 def build_messages(reading: dict) -> list:
@@ -36,7 +46,11 @@ def _post(url: str, key: str, body: dict) -> str:
         with urllib.request.urlopen(req, timeout=90) as r:
             text = json.load(r)["choices"][0]["message"]["content"]
     except urllib.error.HTTPError as e:
-        raise LLMError(f"HTTP {e.code}: {e.read()[:300]!r}") from e
+        answer = e.read()[:500].decode("utf-8", "replace")
+        reason = FATAL.get(e.code)
+        err = LLMError(f"HTTP {e.code}, {reason or 'временный сбой или неверный запрос'}. Ответ: {answer}")
+        err.fatal = reason is not None
+        raise err from e
     except (OSError, ValueError, KeyError, IndexError, TypeError) as e:
         raise LLMError(repr(e)) from e
     if not text or not text.strip():
@@ -51,10 +65,15 @@ async def interpret(cfg, reading: dict) -> str:
                  for i, c in enumerate(reading["cards"], 1)]
         return "\n".join(lines) + "\n[ИТОГ] Это режим просмотра. Впиши AI_API_KEY в .env, и появится настоящий текст."
     body = {"model": cfg.ai_model, "messages": build_messages(reading)}
+    if cfg.ai_model.startswith("deepseek/"):
+        body["reasoning_effort"] = "none"  # без скрытых рассуждений: быстрее и дешевле
     for attempt in (1, 2):
         try:
             return await asyncio.to_thread(_post, cfg.ai_url, cfg.ai_key, body)
         except LLMError as e:
+            if e.fatal:
+                log.error("Нейросеть не ответила: %s", e)
+                raise
             log.warning("Нейросеть не ответила (попытка %s): %s", attempt, e)
             if attempt == 2:
                 raise

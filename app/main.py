@@ -1,41 +1,64 @@
 """Запуск бота и сайта одной командой: python -m app.main"""
 import asyncio
 import logging
+import signal
 
 import uvicorn
 
 from .api import create_app
-from .config import load
+from .config import ConfigError, load
 from .db import DB
 
+log = logging.getLogger("tarot")
 
-async def run():
-    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
-    cfg = load()
+
+async def serve(app, cfg):
+    try:
+        await uvicorn.Server(uvicorn.Config(app, host=cfg.host, port=cfg.port, log_level="info")).serve()
+    except SystemExit:  # так uvicorn сообщает, что не смог занять адрес, причина уже в логе строкой выше
+        raise ConfigError(f"Сайт не запустился на {cfg.host}:{cfg.port}. Поставь HOST=0.0.0.0 и проверь PORT: "
+                          "нужен порт, который указан в настройках домена.") from None
+
+
+async def run(cfg):
     db = DB(cfg.db_path, cfg.default_price)
-
-    def server(app):
-        return uvicorn.Server(uvicorn.Config(app, host=cfg.host, port=cfg.port, log_level="info"))
+    log.info("Сайт: %s:%s. База: %s", cfg.host, cfg.port, cfg.db_path)
+    log.info("Нейросеть: %s, модель %s", cfg.ai_url, cfg.ai_model)
 
     if cfg.dev:
-        print(f"\n  Режим просмотра: http://{cfg.host}:{cfg.port}\n")
-        return await server(create_app(cfg, db)).serve()
+        log.info("Режим просмотра: http://127.0.0.1:%s", cfg.port)
+        return await serve(create_app(cfg, db), cfg)
 
     from . import bot as tg
     bot, dp = tg.build(cfg, db)
-    await tg.setup(bot, cfg)
-    web = server(create_app(cfg, db, lambda price: tg.make_invoice(bot, price)))
-    polling = asyncio.create_task(dp.start_polling(bot, handle_signals=False))
-    site = asyncio.create_task(web.serve())
-    # Если упала одна половина, останавливаем обе: сервер перезапустит процесс целиком
-    done, rest = await asyncio.wait({polling, site}, return_when=asyncio.FIRST_COMPLETED)
-    for t in rest:
-        t.cancel()
-    await asyncio.gather(*rest, return_exceptions=True)
-    await bot.session.close()
-    for t in done:
-        t.result()
+    tasks = []
+    # При остановке хостингом uvicorn завершается сам, а мы успеваем закрыть соединение с Telegram
+    signal.signal(signal.SIGTERM, lambda *_: None)
+    try:
+        web = create_app(cfg, db, lambda price: tg.make_invoice(bot, price))
+        tasks = [asyncio.create_task(serve(web, cfg)),
+                 asyncio.create_task(dp.start_polling(bot, handle_signals=False))]
+        # Описание и кнопка ставятся параллельно, чтобы не задерживать запуск
+        texts = asyncio.create_task(tg.setup(bot, cfg))
+        # Если упала одна половина, останавливаем обе: хостинг перезапустит процесс целиком
+        done, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+        tasks.append(texts)
+        for t in done:
+            t.result()
+    finally:
+        for t in tasks:
+            t.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+        await bot.session.close()
+
+
+def main():
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+    try:
+        asyncio.run(run(load()))
+    except ConfigError as e:
+        raise SystemExit(f"ОШИБКА НАСТРОЕК. {e}") from None
 
 
 if __name__ == "__main__":
-    asyncio.run(run())
+    main()
