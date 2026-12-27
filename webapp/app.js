@@ -93,7 +93,7 @@ function show(back, ...kids) {
   return screenId;
 }
 const top_ = (back, ...right) => h('div.top', null,
-  back && !inTg && h('button.link', { onclick: back }, 'Назад'), h('span.grow'), right);
+  back && !inTg && h('button.link', { onclick: back }, 'Назад'), back && h('span.grow'), right);
 
 function home() {
   const { me } = S;
@@ -104,7 +104,7 @@ function home() {
   const status = me.credits ? `Доступно раскладов: ${me.credits + (me.free ? 1 : 0)}`
     : me.free ? 'Сегодня один расклад бесплатно' : `Сейчас ${me.price} ⭐, бесплатно с 00:00 по Москве`;
   show(null,
-    top_(null, me.admin && h('button.link', { onclick: admin }, 'Админка'), h('button.link', { onclick: history_ }, 'Мои расклады')),
+    top_(null, S.tasks.length && h('button.link.tasks-link', { onclick: tasks_ }, 'Задания', todo() && h('span.badge', { ariaLabel: `доступно наград: ${todo()}` }, todo())), h('span.grow'), me.admin && h('button.link', { onclick: admin }, 'Админка'), h('button.link', { onclick: history_ }, 'Мои расклады')),
     wheel,
     h('div.hello', null, h('h1', null, 'Что я умею'), h('p', null, 'Задай вопрос, вытяни карты и получи толкование под свою ситуацию.')),
     h('div.spreads', null, Object.entries(S.spreads).map(([id, s]) =>
@@ -117,6 +117,7 @@ function home() {
     h('div.dock', null, h('p.status', null, status),
       h('button.gold', { onclick: ask }, 'Сделать расклад')));
   Motion.carousel(wheel, wheelCards, 1, i => zoom(ring[i]));
+  celebrate();
 }
 
 function ask() {
@@ -305,6 +306,69 @@ async function history_() {
   load();
 }
 
+/* ---------- задания ---------- */
+const plural = (n, one, few, many) => n % 10 === 1 && n % 100 !== 11 ? one : n % 10 >= 2 && n % 10 <= 4 && (n % 100 < 12 || n % 100 > 14) ? few : many;
+const readings = n => `${n} ${plural(n, 'расклад', 'расклада', 'раскладов')}`;
+const todo = () => S.tasks.filter(t => !t.done).length;
+const TASKS = {
+  invite: { title: 'Пригласи друга', about: 'Отправь другу ссылку. Награда придёт, когда он впервые зайдёт в бота и сделает расклад.', each: 'за каждого друга',
+    progress: t => `${t.progress} из ${t.goal} в этом месяце`, done: 'Лимит на этот месяц набран', act: 'Пригласить', news: 'Твой друг сделал расклад' },
+  subscribe: { title: 'Подпишись на канал', about: 'Подпишись и нажми «Проверить».', each: 'один раз', progress: () => '', done: 'Выполнено', act: 'Открыть канал', news: 'Спасибо за подписку' },
+  streak: { title: 'Заходи каждый день', about: 'Открывай приложение без пропусков. Пропустишь день, и серия начнётся заново.', each: 'за каждую серию',
+    progress: t => `${t.progress} из ${t.goal} ${plural(t.goal, 'дня', 'дней', 'дней')}`, done: 'Серия собрана, завтра начнётся новая', news: 'Серия дней собрана' },
+  share: { title: 'Поделись раскладом', about: 'Отправь другу свой расклад. Награда придёт, когда кто-то новый зайдёт в бота по кнопке из этого сообщения.', each: 'за каждого, кто зашёл',
+    progress: t => `${t.progress} из ${t.goal} в этом месяце`, done: 'Лимит на этот месяц набран', act: 'Выбрать расклад', news: 'По твоему раскладу пришёл новый человек' },
+};
+function openLink(url) { inTg ? tg.openTelegramLink(url) : toast('Это работает внутри Telegram.'); }
+const taskActions = {
+  invite: () => S.invite_link ? openLink('https://t.me/share/url?url=' + encodeURIComponent(S.invite_link) + '&text=' + encodeURIComponent('Держи бота с раскладами таро. Один расклад в день бесплатно.')) : toast('Ссылка пока не готова. Открой приложение заново из бота.'),
+  subscribe: t => openLink('https://t.me/' + t.channel.slice(1)),
+  share: () => history_(),
+};
+function takeTasks(d) { S.tasks = d.tasks; S.me = d.me; S.news = [...(S.news || []), ...d.news]; }
+
+async function tasks_() {
+  const list = h('div.tasks');
+  const id = show(home, top_(home), h('h1', null, 'Задания'), h('p.dim', { style: 'margin:8px 0 18px' }, 'Выполняй и получай бесплатные расклады. Они не сгорают.'), list);
+  const draw = () => list.replaceChildren(...S.tasks.map(row));
+  function row(t) {
+    const T = TASKS[t.id];
+    const check = t.id === 'subscribe' && !t.done && h('button.line', { onclick: async () => {
+      check.disabled = true;
+      try { takeTasks(await api('/tasks/subscribe/check', {})); if (id === screenId) { draw(); celebrate(); } } catch (e) { toast(e.message); }
+      check.disabled = false;
+    } }, 'Проверить');
+    const meter = t.id === 'subscribe' ? null
+      : t.goal <= 10 ? h('div.pips', { ariaHidden: 'true' }, Array.from({ length: t.goal }, (_, i) => h('i' + (i < t.progress ? '.on' : ''))))
+      : h('div.bar', { ariaHidden: 'true' }, h('i', { style: `width:${t.progress / t.goal * 100}%` }));
+    return h('section.task' + (t.done ? '.done' : ''), null,
+      h('div.task-head', null, h('h3', null, T.title), h('b.gain', null, '+' + readings(t.reward))),
+      h('p', null, T.about, ' ', h('span.each', null, `Награда ${T.each}.`)),
+      meter, h('p.small.state', null, t.done ? T.done : T.progress(t)),
+      !t.done && T.act && h('div.row', null, h('button.line', { onclick: () => taskActions[t.id](t) }, t.id === 'subscribe' ? 'Открыть ' + t.channel : T.act), check));
+  }
+  draw();
+  try { takeTasks(await api('/tasks')); if (id === screenId) { draw(); celebrate(); } } catch (e) { toast(e.message); }
+}
+
+// Уведомление о награде: карта вылетает, переворачивается и показывает, сколько раскладов начислено
+let awardT;
+function celebrate() {
+  const news = S.news || []; S.news = [];
+  if (!news.length) return;
+  const sum = news.reduce((a, n) => a + n.amount, 0);
+  document.querySelector('.award')?.remove(); clearTimeout(awardT);
+  const c = card({ id: 'major_17_star' });
+  const box = h('div.award', { role: 'status' }, h('div.award-card', null, c), h('div', null, h('h2', null, '+' + readings(sum)),
+    h('p', null, news.map(n => TASKS[n.task].news + (n.count > 1 ? ` (${n.count})` : '')).join('. '))));
+  const close = () => { clearTimeout(awardT); box.classList.add('bye'); setTimeout(() => box.remove(), 350); };
+  box.onclick = close;
+  document.body.append(box);
+  setTimeout(() => c.classList.add('open'), 450);
+  if (inTg && tg.isVersionAtLeast('6.1')) tg.HapticFeedback.notificationOccurred('success');
+  awardT = setTimeout(close, 4500);
+}
+
 /* ---------- админка ---------- */
 async function admin() {
   const id = show(home, top_(home), h('p.wait', null, 'Загружаю…'));
@@ -340,6 +404,33 @@ async function admin() {
     if (![input, output].every(v => v >= 0 && v <= 100000)) return toast('Впиши цены числом, например 26 или 1,3.');
     try { drawMoney((await api('/admin/token-prices', { input, output })).money); toast('Цены за токены сохранены'); } catch (e) { toast(e.message); }
   };
+  const taskBox = h('div.panel', null, h('p.dim', null, 'Загружаю…'));
+  api('/admin/tasks').then(drawTasks).catch(e => taskBox.replaceChildren(h('p.dim', null, e.message)));
+  function drawTasks({ conf, stats }) {
+    const limits = { invite: 'Лимит в месяц', streak: 'Дней подряд', share: 'Лимит в месяц' };
+    const num = (id, v, max) => h('input', { id, type: 'number', min: 1, max, value: v, inputMode: 'numeric' });
+    const f = {}, given = Object.values(stats).reduce((a, s) => a + s.given, 0);
+    const channel = h('input', { id: 'task-channel', type: 'text', value: conf.channel, placeholder: '@username', autocapitalize: 'off', spellcheck: false });
+    const blocks = Object.keys(TASKS).map(t => {
+      f[t] = { on: h('input', { type: 'checkbox', id: `on-${t}`, checked: !!conf[t].on }), reward: num(`reward-${t}`, conf[t].reward, 50), limit: num(`limit-${t}`, conf[t].limit, 1000) };
+      return h('div.task-conf', null, h('label.check', { htmlFor: `on-${t}` }, f[t].on, TASKS[t].title),
+        h('p.small.dim', null, `Выполнено: ${stats[t].done}. Выдано раскладов: ${stats[t].given}`),
+        h('div.pair', null, h('label.small', { htmlFor: `reward-${t}` }, 'Награда, раскладов'), limits[t] ? h('label.small', { htmlFor: `limit-${t}` }, limits[t]) : h('label.small', { htmlFor: 'task-channel' }, 'Канал'),
+          f[t].reward, limits[t] ? f[t].limit : channel));
+    });
+    const save = h('button.line.wide', { onclick: async () => {
+      const body = { channel: channel.value };
+      for (const t in f) {
+        const reward = Number(f[t].reward.value), limit = Number(f[t].limit.value);
+        if (!(Number.isInteger(reward) && reward >= 1 && reward <= 50 && Number.isInteger(limit) && limit >= 1 && limit <= 1000)) return toast(`«${TASKS[t].title}»: награда от 1 до 50, лимит от 1 до 1000.`);
+        body[t] = { on: f[t].on.checked, reward, limit };
+      }
+      save.disabled = true;
+      try { const d = await api('/admin/tasks', body); drawTasks(d); toast(d.problem || 'Задания сохранены'); api('/tasks').then(takeTasks).catch(() => {}); } catch (e) { toast(e.message); }
+      save.disabled = false;
+    } }, 'Сохранить задания');
+    taskBox.replaceChildren(h('p', null, `Выдано бесплатно за задания: ${readings(given)}`), ...blocks, h('p.small.dim', null, 'Без канала задание «Подпишись» скрыто. Бот должен быть админом канала.'), save);
+  }
   const people = h('div'), more = h('button.line', { hidden: true, onclick: () => find(true) }, 'Показать ещё');
   let t, offset = 0, seq = 0;
   const q = h('input', { id: 'find', type: 'search', placeholder: 'Имя, @username или ID', ariaLabel: 'Найти пользователя',
@@ -374,6 +465,7 @@ async function admin() {
       h('p.small.dim', { style: 'margin:18px 0 4px' }, 'Цены нейросети за 1 млн токенов в рублях, из прайса ProxyAPI'),
       h('div.pair', null, h('label', { htmlFor: 'token-in' }, 'Вход'), h('label', { htmlFor: 'token-out' }, 'Выход'), tin, tout),
       h('button.line.wide', { onclick: saveTokens, style: 'margin-top:10px' }, 'Сохранить цены токенов')),
+    h('h2', { style: 'margin-bottom:12px' }, 'Задания'), taskBox,
     h('h2', { style: 'margin-bottom:12px' }, 'Пользователи'), q, people, more);
   find();
 }

@@ -14,6 +14,7 @@ from .auth import check_init_data
 from .config import ROOT
 from .db import NeedPayment
 from .deck import DECK, SPREADS, draw
+from .tasks import clean_channel
 
 log = logging.getLogger("tarot.api")
 IMG_EXT = share.IMG_EXT
@@ -38,6 +39,20 @@ class Share(BaseModel):
     show_question: bool = False
 
 
+class TaskConf(BaseModel):
+    on: bool
+    reward: int = Field(ge=1, le=50)
+    limit: int = Field(ge=1, le=1000)
+
+
+class TasksConf(BaseModel):
+    invite: TaskConf
+    subscribe: TaskConf
+    streak: TaskConf
+    share: TaskConf
+    channel: str = Field("", max_length=100)
+
+
 class Grant(BaseModel):
     user_id: int
     amount: int = Field(ge=1, le=1000)
@@ -56,16 +71,17 @@ def find_assets(folder: str, exts: tuple) -> dict:
     return out
 
 
-def create_app(cfg, db, make_invoice=None, send_share=None, bot_name=None) -> FastAPI:
+def create_app(cfg, db, make_invoice=None, send_share=None, bot_name=None,
+               is_member=None, channel_problem=None) -> FastAPI:
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
     locks: dict = {}
     share_dir = cfg.db_path.parent / "share"
     secret = cfg.bot_token or "dev"
 
-    async def ref_link(uid: int):
+    async def ref_link(uid: int, kind: str = "share"):
         """Личная ссылка на бота. None, если Telegram сейчас не отвечает: приложение откроется и без неё."""
         try:
-            return f"https://t.me/{await bot_name()}?start=ref_{uid}" if bot_name else None
+            return f"https://t.me/{await bot_name()}?start={kind}_{uid}" if bot_name else None
         except Exception as e:
             log.warning("Не узнал имя бота: %s", e)
             return None
@@ -101,7 +117,10 @@ def create_app(cfg, db, make_invoice=None, send_share=None, bot_name=None) -> Fa
         except (OSError, ValueError):
             log.exception("scene.json не прочитан, беру настройки по умолчанию")
             scene = {}
-        return {"me": me_view(user["id"], user["admin"]), "share_link": await ref_link(user["id"]), "deck": DECK, "spreads": SPREADS,
+        db.tasks.visit(user["id"])
+        return {"me": me_view(user["id"], user["admin"]), "share_link": await ref_link(user["id"]),
+                "invite_link": await ref_link(user["id"], "ref"), "tasks": db.tasks.list(user["id"]),
+                "news": db.tasks.take_news(user["id"]), "deck": DECK, "spreads": SPREADS,
                 "images": find_assets("cards", IMG_EXT),
                 "scene": {**scene, "video": find_assets("video", VIDEO_EXT).get("hands")}}
 
@@ -180,6 +199,31 @@ def create_app(cfg, db, make_invoice=None, send_share=None, bot_name=None) -> Fa
     async def history(before: int = 0, user: dict = Depends(current_user)):
         return [view(r) for r in db.history(user["id"], before)]
 
+    def tasks_view(user: dict) -> dict:
+        return {"tasks": db.tasks.list(user["id"]), "news": db.tasks.take_news(user["id"]),
+                "me": me_view(user["id"], user["admin"])}
+
+    @app.get("/api/tasks")
+    async def tasks(user: dict = Depends(current_user)):
+        db.tasks.visit(user["id"])  # приложение могли не закрывать с вечера
+        return tasks_view(user)
+
+    @app.post("/api/tasks/subscribe/check")
+    async def check_subscribe(user: dict = Depends(current_user)):
+        channel = db.tasks.config()["channel"]
+        if not db.tasks.has_subscribed(user["id"]):
+            if not channel or not is_member:
+                raise fail(409, "task", "Это задание сейчас недоступно.")
+            try:
+                ok = await is_member(channel, user["id"])
+            except Exception as e:
+                log.warning("Не проверил подписку на %s: %s", channel, e)
+                raise fail(502, "task", "Telegram не дал проверить подписку. Попробуй чуть позже.") from None
+            if not ok:
+                raise fail(409, "task", f"Подписки пока нет. Подпишись на {channel} и нажми «Проверить» ещё раз.")
+            db.tasks.subscribed(user["id"])
+        return tasks_view(user)
+
     @app.post("/api/invoice")
     async def invoice(user: dict = Depends(current_user)):
         price = db.price
@@ -202,6 +246,21 @@ def create_app(cfg, db, make_invoice=None, send_share=None, bot_name=None) -> Fa
     async def set_token_prices(body: TokenPrices, user: dict = Depends(admin)):
         db.set_token_prices(body.input, body.output)
         return {"token_prices": db.token_prices, "money": db.money()}
+
+    @app.get("/api/admin/tasks")
+    async def admin_tasks(user: dict = Depends(admin)):
+        return {"conf": db.tasks.config(), "stats": db.tasks.stats()}
+
+    @app.post("/api/admin/tasks")
+    async def save_tasks(body: TasksConf, user: dict = Depends(admin)):
+        try:
+            channel = clean_channel(body.channel)
+        except ValueError:
+            raise fail(400, "channel", "Канал пишется так: @username или ссылка t.me/username.") from None
+        db.tasks.save(body.model_dump(), channel)
+        # Настройки уже сохранены, а о проблеме с каналом предупреждаем
+        problem = await channel_problem(channel) if channel and body.subscribe.on and channel_problem else None
+        return {"conf": db.tasks.config(), "stats": db.tasks.stats(), "problem": problem}
 
     @app.get("/api/admin/balance")
     async def balance(user: dict = Depends(admin)):

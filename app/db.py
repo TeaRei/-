@@ -21,6 +21,10 @@ CREATE TABLE IF NOT EXISTS payments(
 CREATE TABLE IF NOT EXISTS usage(
   id INTEGER PRIMARY KEY AUTOINCREMENT, reading_id INTEGER NOT NULL, model TEXT NOT NULL,
   tokens_in INTEGER NOT NULL, tokens_out INTEGER NOT NULL, cost_rub REAL, created TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS awards(
+  id INTEGER PRIMARY KEY AUTOINCREMENT, task TEXT NOT NULL, user_id INTEGER NOT NULL, key TEXT NOT NULL,
+  amount INTEGER NOT NULL, created TEXT NOT NULL, seen INTEGER NOT NULL DEFAULT 0, UNIQUE(task, user_id, key));
+CREATE INDEX IF NOT EXISTS awards_user ON awards(user_id, seen);
 CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT NOT NULL);
 """
 
@@ -42,9 +46,14 @@ class DB:
         self.c.execute("PRAGMA journal_mode=WAL")
         self.c.executescript(SCHEMA)
         self.c.execute("INSERT OR IGNORE INTO settings VALUES('price', ?)", (str(default_price),))
-        # База от прошлой версии бота: добавляем колонку, данные не трогаем
-        if "referrer" not in [r["name"] for r in self.all("PRAGMA table_info(users)")]:
-            self.c.execute("ALTER TABLE users ADD COLUMN referrer INTEGER")
+        # База от прошлых версий бота: добавляем колонки, данные не трогаем
+        have = [r["name"] for r in self.all("PRAGMA table_info(users)")]
+        for col in ("referrer INTEGER", "ref_kind TEXT NOT NULL DEFAULT ''", "streak INTEGER NOT NULL DEFAULT 0",
+                    "last_visit TEXT NOT NULL DEFAULT ''"):
+            if col.split()[0] not in have:
+                self.c.execute("ALTER TABLE users ADD COLUMN " + col)
+        from .tasks import Tasks  # здесь, потому что tasks сам использует этот модуль
+        self.tasks = Tasks(self)
         self.c.execute("CREATE INDEX IF NOT EXISTS users_referrer ON users(referrer)")
 
     @contextmanager
@@ -75,12 +84,14 @@ class DB:
     def user(self, uid: int):
         return self.one("SELECT * FROM users WHERE id=?", uid)
 
-    def register(self, uid: int, name="", username="", referrer=None) -> dict:
+    def register(self, uid: int, name="", username="", referrer=None, kind="ref") -> dict:
         """Вход через /start. Пригласившего запоминает только у новых и только если он сам есть в боте."""
-        new = self.user(uid) is None
-        self.touch_user(uid, name, username)
-        if new and referrer and referrer != uid and self.user(referrer):
-            self.c.execute("UPDATE users SET referrer=? WHERE id=?", (referrer, uid))
+        with self.tx():
+            new = self.user(uid) is None
+            self.touch_user(uid, name, username)
+            if new and referrer and referrer != uid and self.user(referrer):
+                self.c.execute("UPDATE users SET referrer=?, ref_kind=? WHERE id=?", (referrer, kind, uid))
+                self.tasks.friend_joined(uid)
         return self.user(uid)
 
     @staticmethod
@@ -103,6 +114,7 @@ class DB:
             rid = self.c.execute(
                 "INSERT INTO readings(user_id,spread,question,cards,source,created) VALUES(?,?,?,?,?,?)",
                 (uid, spread, question, json.dumps(cards), source, now().isoformat())).lastrowid
+            self.tasks.friend_read(uid)
         return self.reading(rid, uid)
 
     @staticmethod

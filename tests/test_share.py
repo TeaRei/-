@@ -93,9 +93,10 @@ class Referral(unittest.TestCase):
 
     @unittest.skipUnless(tg, "нужен aiogram")
     def test_parse(self):
-        self.assertEqual(tg.parse_ref("ref_123"), 123)
+        self.assertEqual(tg.parse_ref("ref_123"), (123, "ref"))
+        self.assertEqual(tg.parse_ref("share_123"), (123, "share"))
         for bad in (None, "", "ref_", "ref_abc", "ref_1;2", "x_1", "ref_" + "9" * 30):
-            self.assertIsNone(tg.parse_ref(bad))
+            self.assertEqual(tg.parse_ref(bad), (None, ""))
 
     def test_old_database_upgraded(self):
         with tempfile.TemporaryDirectory() as d:

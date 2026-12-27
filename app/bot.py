@@ -48,9 +48,24 @@ async def bot_name(bot: Bot) -> str:
 
 
 def parse_ref(args):
-    """/start ref_123 → 123"""
-    m = re.fullmatch(r"ref_([0-9]{1,15})", args or "")
-    return int(m[1]) if m else None
+    """/start ref_123 → (123, "ref"), /start share_123 → (123, "share")"""
+    m = re.fullmatch(r"(ref|share)_([0-9]{1,15})", args or "")
+    return (int(m[2]), m[1]) if m else (None, "")
+
+
+async def is_member(bot: Bot, channel: str, user_id: int) -> bool:
+    m = await bot.get_chat_member(chat_id=channel, user_id=user_id)
+    return m.status in ("creator", "administrator", "member") or (m.status == "restricted" and m.is_member)
+
+
+async def channel_problem(bot: Bot, channel: str):
+    """Почему подписку на канал не получится проверить. None, если всё в порядке."""
+    try:
+        me = await bot.get_chat_member(chat_id=channel, user_id=bot.id)
+    except Exception as e:
+        log.warning("Канал %s недоступен боту: %s", channel, e)
+        return "Бот не видит этот канал. Проверь имя и добавь бота в админы канала."
+    return None if me.status == "administrator" else "Добавь бота в админы канала, иначе он не проверит подписку."
 
 
 def build(cfg, db):
@@ -63,7 +78,7 @@ def build(cfg, db):
 
     @r.message(CommandStart())
     async def start(m: Message, command: CommandObject):
-        db.register(m.from_user.id, m.from_user.full_name, m.from_user.username or "", parse_ref(command.args))
+        db.register(m.from_user.id, m.from_user.full_name, m.from_user.username or "", *parse_ref(command.args))
         await m.answer(WELCOME.format(price=db.price), reply_markup=open_kb("Сделать расклад"))
 
     @r.message(Command("admin"), F.from_user.id.in_(cfg.admin_ids))
