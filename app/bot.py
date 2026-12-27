@@ -3,10 +3,12 @@ import logging
 import re
 
 from aiogram import Bot, Dispatcher, F, Router
-from aiogram.exceptions import TelegramBadRequest, TelegramRetryAfter
+from aiogram.exceptions import TelegramBadRequest, TelegramForbiddenError, TelegramNotFound, TelegramRetryAfter
 from aiogram.filters import Command, CommandObject, CommandStart
-from aiogram.types import (BotCommand, InlineKeyboardButton, InlineKeyboardMarkup, InlineQueryResultPhoto, LabeledPrice,
+from aiogram.types import (BotCommand, BufferedInputFile, InlineKeyboardButton, InlineKeyboardMarkup, InlineQueryResultPhoto, LabeledPrice,
                            MenuButtonWebApp, Message, PreCheckoutQuery, WebAppInfo)
+
+from .posts import NotSent
 
 log = logging.getLogger("tarot.bot")
 PAYLOAD = "reading:1"
@@ -49,6 +51,8 @@ async def bot_name(bot: Bot) -> str:
 
 def parse_ref(args):
     """/start ref_123 → (123, "ref"), /start share_123 → (123, "share")"""
+    if args == "channel":  # кнопка под постом в канале
+        return None, "channel"
     m = re.fullmatch(r"(ref|share)_([0-9]{1,15})", args or "")
     return (int(m[2]), m[1]) if m else (None, "")
 
@@ -66,6 +70,30 @@ async def channel_problem(bot: Bot, channel: str):
         log.warning("Канал %s недоступен боту: %s", channel, e)
         return "Бот не видит этот канал. Проверь имя и добавь бота в админы канала."
     return None if me.status == "administrator" else "Добавь бота в админы канала, иначе он не проверит подписку."
+
+
+async def send_post(bot: Bot, chat, image: bytes, caption: str) -> int:
+    """Пост с картинкой и кнопкой в канал или, для примера, в личку админу."""
+    link = f"https://t.me/{await bot_name(bot)}?start=channel"
+    try:
+        m = await bot.send_photo(
+            chat_id=chat, photo=BufferedInputFile(image, "taro.jpg"), caption=caption, parse_mode="HTML",
+            reply_markup=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="🔮 Сделать свой расклад", url=link)]]))
+    except (TelegramBadRequest, TelegramForbiddenError, TelegramNotFound, TelegramRetryAfter) as e:
+        raise NotSent(f"Telegram не принял пост: {e}") from e
+    return m.message_id
+
+
+async def post_problem(bot: Bot, channel: str):
+    """Почему бот не сможет писать в канал. None, если всё в порядке."""
+    try:
+        me = await bot.get_chat_member(chat_id=channel, user_id=bot.id)
+    except Exception as e:
+        log.warning("Канал %s недоступен боту: %s", channel, e)
+        return "Бот не видит этот канал. Проверь имя и добавь бота в админы канала."
+    if me.status != "administrator" or not getattr(me, "can_post_messages", False):
+        return "Сделай бота админом канала с правом публиковать сообщения."
+    return None
 
 
 def build(cfg, db):

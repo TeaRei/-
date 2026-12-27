@@ -14,6 +14,7 @@ from .auth import check_init_data
 from .config import ROOT
 from .db import NeedPayment
 from .deck import DECK, SPREADS, draw
+from .posts import TASK, NotSent, clean_time
 from .tasks import clean_channel
 
 log = logging.getLogger("tarot.api")
@@ -53,6 +54,18 @@ class TasksConf(BaseModel):
     channel: str = Field("", max_length=100)
 
 
+class PostsConf(BaseModel):
+    channel: str = Field("", max_length=100)
+    morning_on: bool
+    morning: str = Field(max_length=10)
+    evening_on: bool
+    evening: str = Field(max_length=10)
+
+
+class PostTest(BaseModel):
+    kind: str
+
+
 class Grant(BaseModel):
     user_id: int
     amount: int = Field(ge=1, le=1000)
@@ -72,7 +85,7 @@ def find_assets(folder: str, exts: tuple) -> dict:
 
 
 def create_app(cfg, db, make_invoice=None, send_share=None, bot_name=None,
-               is_member=None, channel_problem=None) -> FastAPI:
+               is_member=None, channel_problem=None, posts=None) -> FastAPI:
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
     locks: dict = {}
     share_dir = cfg.db_path.parent / "share"
@@ -261,6 +274,43 @@ def create_app(cfg, db, make_invoice=None, send_share=None, bot_name=None,
         # Настройки уже сохранены, а о проблеме с каналом предупреждаем
         problem = await channel_problem(channel) if channel and body.subscribe.on and channel_problem else None
         return {"conf": db.tasks.config(), "stats": db.tasks.stats(), "problem": problem}
+
+    @app.get("/api/admin/posts")
+    async def admin_posts(user: dict = Depends(admin)):
+        return posts.view()
+
+    @app.post("/api/admin/posts")
+    async def save_posts(body: PostsConf, user: dict = Depends(admin)):
+        try:
+            channel = clean_channel(body.channel)
+        except ValueError:
+            raise fail(400, "channel", "Канал пишется так: @username или ссылка t.me/username.") from None
+        try:
+            morning, evening = clean_time(body.morning), clean_time(body.evening)
+        except ValueError:
+            raise fail(400, "time", "Время пишется так: 09:00.") from None
+        on = body.morning_on or body.evening_on
+        if on and not channel:
+            raise fail(400, "channel", "Впиши канал, куда выкладывать посты.")
+        posts.save(channel, body.morning_on, morning, body.evening_on, evening)
+        problem = await posts.problem(channel) if on and posts.problem else None
+        return {**posts.view(), "problem": problem}
+
+    @app.post("/api/admin/posts/test")
+    async def test_post(body: PostTest, user: dict = Depends(admin)):
+        """Пример уходит в личку админу, в канал ничего не попадает."""
+        if body.kind not in TASK or not posts.send:
+            raise fail(400, "post", "Пример можно получить только в настоящем боте.")
+        try:
+            _, image, words = await posts.make(body.kind)
+            await posts.send(user["id"], image, words)
+        except llm.LLMError as e:
+            log.warning("Пример поста не готов: %s", e)
+            raise fail(502, "llm", "Нейросеть не ответила как надо. Попробуй ещё раз.") from None
+        except NotSent as e:
+            log.warning("Пример поста не отправлен: %s", e)
+            raise fail(502, "send", "Не получилось прислать пример. Нажми /start у бота и попробуй снова.") from None
+        return {"ok": True}
 
     @app.get("/api/admin/balance")
     async def balance(user: dict = Depends(admin)):

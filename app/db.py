@@ -25,6 +25,9 @@ CREATE TABLE IF NOT EXISTS awards(
   id INTEGER PRIMARY KEY AUTOINCREMENT, task TEXT NOT NULL, user_id INTEGER NOT NULL, key TEXT NOT NULL,
   amount INTEGER NOT NULL, created TEXT NOT NULL, seen INTEGER NOT NULL DEFAULT 0, UNIQUE(task, user_id, key));
 CREATE INDEX IF NOT EXISTS awards_user ON awards(user_id, seen);
+CREATE TABLE IF NOT EXISTS posts(
+  day TEXT NOT NULL, slot TEXT NOT NULL, kind TEXT NOT NULL, cards TEXT NOT NULL,
+  status TEXT NOT NULL, created TEXT NOT NULL, UNIQUE(day, slot));
 CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT NOT NULL);
 """
 
@@ -92,6 +95,8 @@ class DB:
             if new and referrer and referrer != uid and self.user(referrer):
                 self.c.execute("UPDATE users SET referrer=?, ref_kind=? WHERE id=?", (referrer, kind, uid))
                 self.tasks.friend_joined(uid)
+            elif new and kind == "channel":
+                self.c.execute("UPDATE users SET ref_kind='channel' WHERE id=?", (uid,))
         return self.user(uid)
 
     @staticmethod
@@ -188,8 +193,11 @@ class DB:
             # Точная стоимость от ProxyAPI, а если её в ответе не было, то токены по ценам из админки
             c = self.one("""SELECT COALESCE(SUM(COALESCE(cost_rub, (tokens_in*? + tokens_out*?)/1e6)),0) rub,
               COALESCE(SUM(tokens_in),0) tokens_in, COALESCE(SUM(tokens_out),0) tokens_out,
-              COUNT(DISTINCT reading_id) readings, COALESCE(SUM(cost_rub IS NULL),0) estimated
+              COUNT(DISTINCT NULLIF(reading_id,0)) readings, COALESCE(SUM(cost_rub IS NULL),0) estimated
               FROM usage WHERE created>=?""", p["input"], p["output"], since)
+            # reading_id 0: посты в канал. В среднюю цену толкования они не входят
+            c["posts_rub"] = self.one("""SELECT COALESCE(SUM(COALESCE(cost_rub, (tokens_in*? + tokens_out*?)/1e6)),0) r
+              FROM usage WHERE reading_id=0 AND created>=?""", p["input"], p["output"], since)["r"]
             c["stars"] = self.one("SELECT COALESCE(SUM(stars),0) s FROM payments WHERE refunded=0 AND created>=?",
                                   since)["s"]
             out[name] = c

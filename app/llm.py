@@ -90,7 +90,12 @@ async def interpret(cfg, reading: dict, on_usage=lambda usage: None) -> str:
         lines = [f"[{i}] {DECK[c['id']]['name']}. Здесь будет толкование от нейросети."
                  for i, c in enumerate(reading["cards"], 1)]
         return "\n".join(lines) + "\n[ИТОГ] Это режим просмотра. Впиши AI_API_KEY в .env, и появится настоящий текст."
-    body = {"model": cfg.ai_model, "messages": build_messages(reading)}
+    return await complete(cfg, build_messages(reading), on_usage)
+
+
+async def complete(cfg, messages: list, on_usage=lambda usage: None) -> str:
+    """Запрос к нейросети с одним повтором при временном сбое."""
+    body = {"model": cfg.ai_model, "messages": messages}
     if cfg.ai_model.startswith("deepseek/"):
         body["reasoning_effort"] = "none"  # без скрытых рассуждений: быстрее и дешевле
     for attempt in (1, 2):

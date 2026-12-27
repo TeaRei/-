@@ -390,7 +390,7 @@ async function admin() {
     money.replaceChildren(h('table', null,
       h('thead', null, h('tr', null, h('td'), h('th', { scope: 'col' }, 'Доход'), h('th', { scope: 'col' }, 'Нейросеть'))),
       h('tbody', null, row('Сегодня', m.today), row('30 дней', m.month), row('Всё время', a))),
-      h('p.small.dim', null, a.readings ? `Одно толкование в среднем: ${rub(a.rub / a.readings)}. Токенов: ${a.tokens_in.toLocaleString('ru')} на входе, ${a.tokens_out.toLocaleString('ru')} на выходе.` : 'Расходы появятся после первого нового толкования.'),
+      h('p.small.dim', null, a.readings ? `Одно толкование в среднем: ${rub((a.rub - a.posts_rub) / a.readings)}. Посты в канал: ${rub(a.posts_rub)}. Токенов: ${a.tokens_in.toLocaleString('ru')} на входе, ${a.tokens_out.toLocaleString('ru')} на выходе.` : 'Расходы появятся после первого нового толкования.'),
       ...(a.estimated ? [h('p.small.dim', null, `Запросов без точной суммы от ProxyAPI: ${a.estimated}. Они посчитаны по ценам за токены ниже.`)] : []),
       balance);
   }
@@ -431,6 +431,37 @@ async function admin() {
     } }, 'Сохранить задания');
     taskBox.replaceChildren(h('p', null, `Выдано бесплатно за задания: ${readings(given)}`), ...blocks, h('p.small.dim', null, 'Без канала задание «Подпишись» скрыто. Бот должен быть админом канала.'), save);
   }
+  const postBox = h('div.panel', null, h('p.dim', null, 'Загружаю…'));
+  api('/admin/posts').then(drawPosts).catch(e => postBox.replaceChildren(h('p.dim', null, e.message)));
+  function drawPosts({ conf, last, error, came }) {
+    const channel = h('input', { id: 'post-channel', type: 'text', value: conf.channel, placeholder: '@username', autocapitalize: 'off', spellcheck: false });
+    const slot = (id, title, about) => {
+      const on = h('input', { type: 'checkbox', id: `post-${id}-on`, checked: conf[id + '_on'] });
+      const time = h('input', { type: 'time', id: `post-${id}`, value: conf[id], ariaLabel: `${title}: время` });
+      return { on, time, el: h('div.task-conf.slot', null, h('label.check', { htmlFor: on.id }, on, title), time, h('p.small.dim', null, about)) };
+    };
+    const am = slot('morning', 'Утром', 'Карта дня'), pm = slot('evening', 'Вечером', 'По очереди: «Выбери карту» и «Значение карты»');
+    const test = (kind, title) => { const b = h('button.line', { onclick: async () => {
+      b.disabled = true; b.textContent = 'Пишу…';
+      try { await api('/admin/posts/test', { kind }); toast('Пример пришёл тебе в чат с ботом'); } catch (e) { toast(e.message); }
+      b.disabled = false; b.textContent = title;
+    } }, title); return b; };
+    const save = h('button.line.wide', { onclick: async () => {
+      save.disabled = true;
+      try {
+        const d = await api('/admin/posts', { channel: channel.value, morning_on: am.on.checked, morning: am.time.value, evening_on: pm.on.checked, evening: pm.time.value });
+        drawPosts(d); toast(d.problem || 'Автопосты сохранены');
+      } catch (e) { toast(e.message); }
+      save.disabled = false;
+    } }, 'Сохранить автопосты');
+    const names = { card: 'Карта дня', choice: 'Выбери карту', lesson: 'Значение карты' };
+    postBox.replaceChildren(...[h('label', { htmlFor: channel.id }, 'Канал'), h('div', { style: 'height:8px' }), channel, am.el, pm.el,
+      h('p.small.dim', null, 'Время московское. Бот должен быть админом канала с правом публикации.'), save,
+      h('p.small.dim', { style: 'margin:18px 0 8px' }, 'Прислать пример мне в чат, в канал он не попадёт'),
+      h('div.row.wrap', null, Object.entries(names).map(([k, t]) => test(k, t))),
+      h('p.small.dim', { style: 'margin-top:14px' }, last ? `Последний пост: ${names[last.kind]}, ${new Date(last.created).toLocaleString('ru', { day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit' })}. ` : 'Постов пока не было. ', `Новых людей из канала: ${came}`),
+      error && h('p.small', null, error)].filter(Boolean));
+  }
   const people = h('div'), more = h('button.line', { hidden: true, onclick: () => find(true) }, 'Показать ещё');
   let t, offset = 0, seq = 0;
   const q = h('input', { id: 'find', type: 'search', placeholder: 'Имя, @username или ID', ariaLabel: 'Найти пользователя',
@@ -466,6 +497,7 @@ async function admin() {
       h('div.pair', null, h('label', { htmlFor: 'token-in' }, 'Вход'), h('label', { htmlFor: 'token-out' }, 'Выход'), tin, tout),
       h('button.line.wide', { onclick: saveTokens, style: 'margin-top:10px' }, 'Сохранить цены токенов')),
     h('h2', { style: 'margin-bottom:12px' }, 'Задания'), taskBox,
+    h('h2', { style: 'margin-bottom:12px' }, 'Автопосты в канал'), postBox,
     h('h2', { style: 'margin-bottom:12px' }, 'Пользователи'), q, people, more);
   find();
 }

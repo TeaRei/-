@@ -203,3 +203,8 @@ textarea:focus-visible, input:focus-visible { outline-offset: 0; }
 .award.bye { opacity: 0; transform: translateY(-30px); transition: .3s; animation: none; }
 @keyframes award { from { opacity: 0; transform: translateY(-120%) scale(.9); } }
 @media (max-width: 350px) { .top { gap: 2px; } .link { padding: 0 4px; font-size: 15px; } }
+
+/* Автопосты */
+.slot { display: grid; grid-template-columns: 1fr 148px; gap: 2px 10px; align-items: center; }
+.slot p { grid-column: 1 / -1; }
+.row.wrap { flex-wrap: wrap; margin-top: 0; }
