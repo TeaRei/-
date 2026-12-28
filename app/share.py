@@ -8,7 +8,7 @@ import re
 from PIL import Image, ImageDraw, ImageFont, ImageOps
 
 from .config import ROOT
-from .deck import DECK, SPREADS
+from .deck import DECK, info
 
 CAPTION_LIMIT = 1024  # лимит Telegram на подпись к картинке
 SIZE = (1080, 1350)
@@ -47,7 +47,8 @@ def card_name(card: dict) -> str:
 
 
 def caption(reading: dict, summary: str, show_question: bool) -> str:
-    parts = [f"Мой расклад таро: {SPREADS[reading['spread']]['title'].lower()}"]
+    title = info(reading["spread"])["title"].lower()
+    parts = ["Мой расклад таро на 2027 год" if reading["spread"] == "year" else f"Мой расклад таро: {title}"]
     if show_question and reading["question"]:
         parts.append("Вопрос: " + shorten(reading["question"], 300))
     parts.append("\n".join(f"• {c['position']}: {card_name(c)}" for c in reading["cards"]))
@@ -132,7 +133,7 @@ def render(reading: dict, bot_name: str) -> bytes:
     n = len(reading["cards"])
     width, points = LAYOUT[n]
     height, column = width * 3 // 2, 900 if n == 1 else 330
-    text(540, 125 if n != 3 else 190, SPREADS[reading["spread"]]["title"], 84, PALE)
+    text(540, 125 if n != 3 else 190, info(reading["spread"])["title"], 84, PALE)
     for card, (x, y) in zip(reading["cards"], points):
         if n > 1:
             text(x, y - 30, card["position"], 30, LILAC, column)

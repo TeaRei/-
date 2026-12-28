@@ -36,11 +36,20 @@ SPREADS = {
              "positions": ["Суть", "Что мешает", "Что помогает", "Совет", "К чему идёт"], "question": True},
 }
 
+# Новогодний подарок. Лежит отдельно от SPREADS, чтобы не попасть в список обычных раскладов
+YEAR = {"title": "Расклад на 2027 год", "positions": [
+    "Январь", "Февраль", "Март", "Апрель", "Май", "Июнь",
+    "Июль", "Август", "Сентябрь", "Октябрь", "Ноябрь", "Декабрь"]}
+
 _rng = secrets.SystemRandom()
+
+
+def info(spread: str) -> dict:
+    return YEAR if spread == "year" else SPREADS[spread]
 
 
 def draw(spread: str) -> list:
     """Карты без повторов, каждая может выпасть перевёрнутой."""
-    positions = SPREADS[spread]["positions"]
+    positions = info(spread)["positions"]
     return [{"id": cid, "reversed": bool(_rng.getrandbits(1)), "position": pos}
             for cid, pos in zip(_rng.sample(list(DECK), len(positions)), positions)]

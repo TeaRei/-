@@ -223,3 +223,39 @@ textarea:focus-visible, input:focus-visible { outline-offset: 0; }
 .post-text { white-space: pre-line; font-size: 15px; line-height: 1.45; overflow-wrap: anywhere; }
 .post-text u { color: #9fb4ff; }
 .spoiler { background: #46276f; border-radius: 4px; box-decoration-break: clone; -webkit-box-decoration-break: clone; padding: 1px 4px; }
+
+/* Новогодний подарок: облачко висит у края карусели и не закрывает кнопки */
+.wheel-box { position: relative; }
+.gift { position: absolute; z-index: 3; right: -10px; bottom: -12px; width: 104px; padding: 0; text-align: center; animation: float 4.6s ease-in-out infinite; }
+.gift::before { content: ''; position: absolute; inset: -12px -6px 0; border-radius: 50%; background: radial-gradient(closest-side, #e3b95b66, transparent); animation: glow 2.6s ease-in-out infinite; }
+.gift svg { position: relative; display: block; width: 100%; overflow: visible; }
+.gift span { position: relative; display: inline-block; margin-top: -10px; padding: 2px 11px; border-radius: 12px; background: var(--gold); color: #241003; font-size: 13px; line-height: 19px; font-weight: 600; white-space: nowrap; }
+.gift .box { transform-origin: 67px 86px; animation: wiggle 4.6s ease-in-out infinite; }
+.gift .lid { transform-origin: 90px 58px; transition: transform .4s cubic-bezier(.3, 1.6, .5, 1); }
+.gift.opening .lid { transform: rotate(24deg) translateY(-12px); }
+.gift:active { scale: .95; }
+.spark { position: absolute; width: 13px; height: 13px; background: #fff3cf; clip-path: polygon(50% 0, 60% 40%, 100% 50%, 60% 60%, 50% 100%, 40% 60%, 0 50%, 40% 40%); animation: spark 2.8s ease-in-out infinite; }
+.spark:nth-of-type(1) { left: 8px; top: 12px; } .spark:nth-of-type(2) { right: 12px; top: 6px; animation-delay: -1s; } .spark:nth-of-type(3) { left: 1px; top: 52px; scale: .7; animation-delay: -1.9s; }
+@keyframes float { 50% { transform: translateY(-7px) rotate(-2deg); } }
+@keyframes glow { 50% { opacity: .35; } }
+@keyframes wiggle { 0%, 72%, 100% { transform: none; } 77% { transform: rotate(-7deg); } 82% { transform: rotate(6deg); } 87% { transform: rotate(-4deg); } 92% { transform: rotate(2deg); } }
+@keyframes spark { 0%, 100% { opacity: 0; transform: scale(.3); } 50% { opacity: 1; transform: none; } }
+
+/* Расклад на год */
+.year { display: grid; grid-template-columns: repeat(4, 1fr); gap: 14px 10px; margin: 20px 0 26px; }
+.month { text-align: center; }
+.month span { display: block; margin-top: 7px; font-size: 13px; line-height: 1.2; color: var(--lilac); }
+.month .card { cursor: pointer; touch-action: pan-y; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
+.year.deal .month { animation: deal .6s cubic-bezier(.2, .8, .3, 1) calc(var(--i) * 70ms) both; }
+@keyframes deal { from { opacity: 0; transform: translateY(-90px) rotate(-14deg) scale(.7); } }
+.lock { position: absolute; left: 50%; top: 50%; width: 30px; height: 30px; margin: -15px 0 0 -15px; padding: 5px; border-radius: 50%; background: var(--gold); box-shadow: 0 0 0 2px #f6e2ae, 0 4px 12px #0b0318; }
+.lock svg { display: block; }
+.card.no { animation: no .35s; }
+@keyframes no { 25% { transform: translateX(-5px); } 50% { transform: translateX(5px); } 75% { transform: translateX(-3px); } }
+.month-text { display: grid; grid-template-columns: 84px 1fr; gap: 16px; align-items: start; }
+.month-text h3 { margin-top: 2px; font-size: 18px; color: var(--lilac); }
+.month-text.first { grid-template-columns: 112px 1fr; margin-top: 18px; }
+.month-text p { margin-top: 6px; white-space: pre-line; } .month-text .think { text-align: left; }
+@media (max-width: 350px) { .gift { width: 88px; } .month-text.first { grid-template-columns: 88px 1fr; } }
+.nums.three { grid-template-columns: repeat(3, 1fr); margin: 0 0 18px; }
+.check.left { justify-content: flex-start; margin: 8px 0; }

@@ -7,7 +7,7 @@ import urllib.error
 import urllib.request
 
 from .config import ROOT
-from .deck import DECK, SPREADS
+from .deck import DECK, SPREADS, YEAR
 
 log = logging.getLogger("tarot.llm")
 
@@ -91,6 +91,43 @@ async def interpret(cfg, reading: dict, on_usage=lambda usage: None) -> str:
                  for i, c in enumerate(reading["cards"], 1)]
         return "\n".join(lines) + "\n[ИТОГ] Это режим просмотра. Впиши AI_API_KEY в .env, и появится настоящий текст."
     return await complete(cfg, build_messages(reading), on_usage)
+
+
+def year_messages(reading: dict, rest: bool) -> list:
+    """Январь толкуем бесплатно, остальные месяцы отдельным запросом и только после оплаты."""
+    def line(c):
+        return f"{c['position']}: {DECK[c['id']]['name']}, {'перевёрнутая' if c['reversed'] else 'прямая'}"
+    first, cards = reading["cards"][0], reading["cards"][1:]
+    if rest:
+        n = len(cards)
+        task = (f"Толкование января человек уже получил, его карта: {line(first)}. Отдельно январь не толкуй.\n"
+                f"Для каждого месяца напиши 2-3 предложения: настроение месяца и на что обратить внимание. "
+                f"Нужны все разделы от [1] до [{n}], по одному на месяц. Месяцы не повторяй одинаковыми словами.\n"
+                "В [ИТОГ] напиши главную тему всего года, 3-5 предложений.")
+    else:
+        cards = [first]
+        task = ("В [1] напиши 4-6 предложений про январь, в [ИТОГ] один простой шаг на январь, 1-2 предложения. "
+                "Про другие месяцы не пиши и не упоминай, что они закрыты.")
+    return [
+        {"role": "system", "content": (ROOT / "prompt.txt").read_text(encoding="utf-8")},
+        {"role": "user", "content": f"Расклад: {YEAR['title']}, по одной карте на месяц\n"
+                                    "Вопрос: вопроса нет, человек хочет понять настроение своего года\nКарты:\n"
+                                    + "\n".join(f"[{i}] {line(c)}" for i, c in enumerate(cards, 1)) + "\n\n" + task},
+    ]
+
+
+async def interpret_year(cfg, reading: dict, rest: bool, on_usage=lambda usage: None) -> str:
+    n = len(reading["cards"]) - 1 if rest else 1
+    if cfg.dev and not cfg.ai_key:
+        await asyncio.sleep(1.5)
+        return "\n".join(f"[{i}] Здесь будет толкование от нейросети." for i in range(1, n + 1)) + "\n[ИТОГ] Это режим просмотра."
+    for _ in range(2):
+        text = await complete(cfg, year_messages(reading, rest), on_usage)
+        # За эти месяцы заплатили, поэтому ответ с пропусками не принимаем
+        if not rest or all(split_sections(text, n)["cards"]):
+            return text
+        log.warning("В раскладе на год не хватает месяцев, спрашиваю ещё раз")
+    raise LLMError("нейросеть пропустила месяцы")
 
 
 async def complete(cfg, messages: list, on_usage=lambda usage: None) -> str:

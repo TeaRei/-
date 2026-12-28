@@ -41,6 +41,7 @@ function toast(text) {
 }
 const buzz = kind => { if (inTg && tg.isVersionAtLeast('6.1')) tg.HapticFeedback.impactOccurred(kind); };
 const isMajor = c => c.id.startsWith('major');
+const titleOf = r => r.spread === 'year' ? S.year_title : S.spreads[r.spread].title;
 const nameOf = c => S.deck[c.id].name + (c.reversed ? ', перевёрнутая' : '');
 
 /* ---------- карта ---------- */
@@ -124,7 +125,7 @@ function home() {
   paint();
   show(null,
     top_(null, S.tasks.length && h('button.link.tasks-link', { onclick: tasks_ }, 'Задания', todo() && h('span.badge', { ariaLabel: `доступно наград: ${todo()}` }, todo())), h('span.grow'), S.me.admin && h('button.link', { onclick: admin }, 'Админка'), h('button.link', { onclick: history_ }, 'Мои расклады')),
-    wheel,
+    h('div.wheel-box', null, wheel, S.me.year.on && giftButton()),
     h('div.hello', null, h('h1', null, 'Что я умею'), h('p', null, 'Задай вопрос, вытяни карты и получи толкование под свою ситуацию.')),
     h('div.spreads', null, Object.entries(S.spreads).map(([id, s]) =>
       h('button.spread', { onclick: () => { draft.spread = id; ask(); } }, mini(id),
@@ -232,6 +233,7 @@ async function handsVideo(stage) {
   return ok;
 }
 async function reading(r, animate) {
+  if (r.spread === 'year') return year(r, false, history_);
   const n = r.cards.length;
   const cards = r.cards.map((c, i) => {
     const el = card(c, !animate), [x, y, w] = slots(n)[i];
@@ -289,6 +291,130 @@ async function fill(out, r, text, id) {
   }
 }
 
+/* ---------- новогодний подарок: расклад на год ---------- */
+const GIFT = `<svg viewBox="0 0 132 104" aria-hidden="true"><defs>
+  <linearGradient id="g-cloud" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#8d56d6"/><stop offset=".55" stop-color="#5b2e91"/><stop offset="1" stop-color="#34165e"/></linearGradient>
+  <linearGradient id="g-gold" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#fff0c2"/><stop offset=".45" stop-color="#e3b95b"/><stop offset="1" stop-color="#a8731f"/></linearGradient>
+  <linearGradient id="g-box" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#3a1a6b"/><stop offset="1" stop-color="#1f0d38"/></linearGradient></defs>
+  <path d="M33 94C16 94 5 83 5 69c0-13 9-22 21-24C27 27 41 14 58 14c13 0 24 7 30 18 3-1 6-2 9-2 13 0 23 9 24 21 5 4 7 10 7 17 0 15-11 26-27 26z" fill="url(#g-cloud)" stroke="url(#g-gold)" stroke-width="2.4"/>
+  <path d="M20 58c3-6 8-9 14-9M42 32c4-6 10-9 17-9" fill="none" stroke="#e9d6ff" stroke-width="3" stroke-linecap="round" opacity=".6"/>
+  <g class="box"><path d="M44 58h46v24a4 4 0 0 1-4 4H48a4 4 0 0 1-4-4z" fill="url(#g-box)" stroke="url(#g-gold)" stroke-width="2"/><path d="M62 58h10v28H62z" fill="url(#g-gold)"/>
+  <g class="lid"><rect x="40" y="47" width="54" height="13" rx="3" fill="#4b2487" stroke="url(#g-gold)" stroke-width="2"/><path d="M61 47h12v13H61z" fill="url(#g-gold)"/>
+  <path d="M67 46c-4-13-22-15-21-5 1 6 13 6 21 5zm0 0c4-13 22-15 21-5-1 6-13 6-21 5z" fill="#2a1148" stroke="url(#g-gold)" stroke-width="3" stroke-linejoin="round"/></g></g></svg>`;
+const LOCK = '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="10.5" width="14" height="10" rx="2.5" fill="#241003"/><path d="M8 10.5V8a4 4 0 0 1 8 0v2.5" fill="none" stroke="#241003" stroke-width="2.2"/></svg>';
+
+function giftButton() {
+  const b = h('button.gift', { ariaLabel: 'Подарок: расклад на 2027 год', onclick: () => openGift(b) });
+  b.innerHTML = GIFT + '<i class="spark"></i><i class="spark"></i><i class="spark"></i>';
+  b.append(h('span', null, S.me.year.paid ? 'Мой 2027' : 'Подарок'));
+  return b;
+}
+async function openGift(btn) {
+  if (btn) { btn.disabled = true; btn.classList.add('opening'); buzz('medium'); }
+  try {
+    const first = !S.me.year.opened;
+    const [r] = await Promise.all([api('/year', {}), btn && sleep(450)]);
+    S.me.year.opened = true;
+    if (!btn || btn.isConnected) year(r, first, home);
+  } catch (e) {
+    toast(e.message || 'Подарок не открылся. Попробуй ещё раз.');
+    if (btn) { btn.disabled = false; btn.classList.remove('opening'); }
+  }
+}
+
+// r.cards: у закрытых месяцев карты нет, сервер её до оплаты не присылает
+async function year(r, animate, back) {
+  const grid = h('div.year'), out = h('div.reading');
+  const terms = h('p.small.dim', { style: 'text-align:center;margin-bottom:8px' }, 'Оплачивая, ты принимаешь условия. Они в боте по команде /terms');
+  const buy = h('button.gold', { onclick: purchase }), dock = !r.paid && h('div.dock', null, terms, buy);
+  const cells = r.cards.map((c, i) => {
+    const cell = h('div.month', { style: `--i:${i}` });
+    place(cell, c, !animate);
+    return cell;
+  });
+  grid.append(...cells);
+  grid.classList.toggle('deal', !!animate);
+  // Январь бесплатный, поэтому он наверху целиком, а не под сеткой закрытых карт
+  const janText = h('div'), janCard = card(r.cards[0], !animate);
+  const jan = h('div.month-text.first', null, janCard, h('div', null, h('h2', null, 'Январь'), h('h3', null, nameOf(r.cards[0])), janText));
+  const id = show(back, top_(back), h('h1', null, 'Твой 2027 год'),
+    h('p.dim', { style: 'margin-top:8px' }, '12 карт, по одной на каждый месяц.'), jan, grid, out, dock);
+  const paint = () => { buy.textContent = `Открыть весь год за ${S.me.year.price} ⭐`; };
+  if (!r.paid) { paint(); repaint = paint; quietRefresh(); }
+
+  function place(cell, c, open) {
+    const el = card(c.locked ? null : c, open && !c.locked);
+    if (c.locked) {
+      const lock = h('i.lock'); lock.innerHTML = LOCK;
+      el.append(lock);
+      el.onclick = () => { el.classList.remove('no'); void el.offsetWidth; el.classList.add('no'); buzz('light'); toast(`${c.position} откроется вместе со всем годом.`); };
+    } else {
+      el.role = 'button'; el.tabIndex = 0; el.ariaLabel = `${c.position}: ${nameOf(c)}`;
+      Motion.hold(el, isMajor(c), () => zoom(c));
+    }
+    cell.replaceChildren(el, h('span', null, c.position));
+    return el;
+  }
+  const block = (c, text) => h('div.month-text', null, card(c, true),
+    h('div', null, h('h2', null, c.position), h('h3', null, nameOf(c)), h('p', null, text)));
+
+  function draw() {
+    if (r.first) janText.replaceChildren(...[r.first.text, r.first.step].filter(Boolean).map(t => h('p', null, t)));
+    out.replaceChildren(...[...(r.months ? r.cards.slice(1).map((c, i) => block(c, r.months.cards[i])) : []),
+      r.months && h('div.total', null, h('h2', null, 'Главное в твоём году'), h('p', null, r.months.summary)),
+      !r.paid && h('div.total', null, h('h2', null, 'Остальные 11 месяцев'), h('p', null, 'Карты уже выпали и лежат на столе. Откроются именно они, с толкованием каждого месяца и общим смыслом года.')),
+      r.first && shareBox(r)].filter(Boolean));
+  }
+  // Толкует то, чего не хватает: январь или, после оплаты, весь год
+  let turn = 0;
+  async function load() {
+    const my = ++turn, alive = () => my === turn && id === screenId;
+    draw();
+    if (r.first && (!r.paid || r.months)) return;
+    const wait = h('p.think', null, r.first ? 'Читаю карты на весь год. Это займёт до минуты…' : 'Читаю твой январь…');
+    r.first ? out.prepend(wait) : janText.replaceChildren(wait);
+    try {
+      const got = await api(`/readings/${r.id}/interpret`, {});
+      if (!alive()) return;
+      r = got; draw();
+    } catch (e) {
+      if (alive()) wait.replaceWith(h('div.fail', null, h('p', null, e.message || 'Толкование не пришло.'), h('button.line', { onclick: load }, 'Получить толкование')));
+    }
+  }
+
+  async function purchase() {
+    buy.disabled = true;
+    try {
+      const { link, available } = await api('/year/invoice', {});
+      if (link && !available) {
+        const status = await new Promise(res => tg.openInvoice(link, res));
+        if (status === 'cancelled') return;
+        if (status === 'failed') throw { message: 'Оплата не прошла, звёзды не списаны.' };
+      }
+      let got;
+      for (let i = 0; i < 15 && !got?.paid; i++) {
+        if (i) await new Promise(res => setTimeout(res, 1000));
+        got = await api('/year', {}).catch(() => null);
+      }
+      if (!got?.paid) throw { message: 'Оплата ещё обрабатывается. Месяцы откроются через минуту, зайди в подарок снова.' };
+      S.me.year.paid = true;
+      if (id !== screenId) return;
+      r = got; repaint = null;
+      dock.remove(); dockSize.disconnect(); $app.style.paddingBottom = '40px';
+      load();
+      grid.scrollIntoView({ behavior: calm ? 'auto' : 'smooth', block: 'center' });
+      for (let i = 1; i < cells.length && id === screenId; i++) {
+        const el = place(cells[i], r.cards[i], false);
+        await sleep(60); el.classList.add('open'); buzz('light'); await sleep(200);
+      }
+    } catch (e) { toast(e.message || 'Что-то пошло не так. Попробуй ещё раз.'); console.error(e); }
+    finally { buy.disabled = false; }
+  }
+
+  load();
+  if (animate) { await sleep(1500); if (id === screenId) { janCard.classList.add('open'); cells[0].firstChild.classList.add('open'); buzz('medium'); } }
+}
+
 /* ---------- поделиться ---------- */
 function shareBox(r) {
   const show = h('input', { type: 'checkbox', id: 'show-question' });
@@ -324,9 +450,9 @@ async function history_() {
       if (id !== screenId) return;
       if (!rows.length && !last) return list.replaceChildren(h('div.empty', null, h('p.dim', null, 'Здесь появятся твои расклады.'), h('button.gold', { onclick: ask }, 'Сделать расклад')));
       list.append(...rows.map(r => h('button.item', { onclick: () => reading(r, false) },
-        h('div.thumbs', null, r.cards.slice(0, 5).map(c => card(c, true))),
-        h('div', null, h('b', null, r.question || S.spreads[r.spread].title),
-          h('span.small.dim', null, new Date(r.created).toLocaleDateString('ru', { day: 'numeric', month: 'long' }), r.question ? ', ' + S.spreads[r.spread].title.toLowerCase() : '')))));
+        h('div.thumbs', null, r.cards.slice(0, 5).map(c => c.locked ? card(null) : card(c, true))),
+        h('div', null, h('b', null, r.question || titleOf(r)),
+          h('span.small.dim', null, new Date(r.created).toLocaleDateString('ru', { day: 'numeric', month: 'long' }), r.question ? ', ' + titleOf(r).toLowerCase() : r.spread === 'year' && !r.paid ? ', открыт январь' : '')))));
       last = rows.at(-1)?.id || last;
       more.hidden = rows.length < 20;
     } catch (e) { toast(e.message); more.hidden = false; }
@@ -422,6 +548,23 @@ async function admin() {
     if (!Number.isInteger(v) || v < 1 || v > 10000) return toast('Цена от 1 до 10 000 звёзд, целым числом.');
     try { S.me.price = (await api('/admin/price', { price: v })).price; toast(`Цена сохранена: ${v} ⭐`); } catch (e) { toast(e.message); }
   };
+  // Подарок «Расклад на год»: цена, показ кнопки и сколько людей дошло до оплаты
+  const giftBox = h('div.panel');
+  function drawGift(y) {
+    const cost = h('input', { id: 'year-price', type: 'number', min: 1, max: 10000, value: y.price, inputMode: 'numeric' });
+    const on = h('input', { type: 'checkbox', id: 'year-on', checked: y.on });
+    const save = h('button.line.wide', { onclick: async () => {
+      const v = Number(cost.value);
+      if (!Number.isInteger(v) || v < 1 || v > 10000) return toast('Цена от 1 до 10 000 звёзд, целым числом.');
+      save.disabled = true;
+      try { const d = await api('/admin/year', { price: v, on: on.checked }); Object.assign(S.me.year, { price: d.price, on: d.on }); drawGift(d); toast('Подарок сохранён'); } catch (e) { toast(e.message); }
+      save.disabled = false;
+    } }, 'Сохранить подарок');
+    giftBox.replaceChildren(h('div.nums.three', null, num(y.opened, 'Открыли'), num(y.paid, 'Оплатили'), num(y.stars, 'Звёзд')),
+      h('label', { htmlFor: 'year-price' }, 'Цена годового расклада в звёздах'), h('div', { style: 'height:8px' }), cost,
+      h('label.check.left', { htmlFor: 'year-on' }, on, 'Показывать подарок на главном экране'), save);
+  }
+  drawGift(st.year);
   const rub = v => v.toLocaleString('ru', { minimumFractionDigits: 2, maximumFractionDigits: v && v < 1 ? 4 : 2 }) + ' ₽';
   const money = h('div.panel');
   function drawMoney(m) {
@@ -554,6 +697,7 @@ async function admin() {
       h('p.small.dim', { style: 'margin:18px 0 4px' }, 'Цены нейросети за 1 млн токенов в рублях, из прайса ProxyAPI'),
       h('div.pair', null, h('label', { htmlFor: 'token-in' }, 'Вход'), h('label', { htmlFor: 'token-out' }, 'Выход'), tin, tout),
       h('button.line.wide', { onclick: saveTokens, style: 'margin-top:10px' }, 'Сохранить цены токенов')),
+    h('h2', { style: 'margin-bottom:12px' }, 'Подарок: расклад на год'), giftBox,
     h('h2', { style: 'margin-bottom:12px' }, 'Задания'), taskBox,
     h('h2', { style: 'margin-bottom:12px' }, 'Автопосты в канал'), postBox,
     h('h2', { style: 'margin-bottom:12px' }, 'Пользователи'), q, people, more);
@@ -576,7 +720,10 @@ async function boot() {
   }
   try {
     S = await api('/boot');
-    new URLSearchParams(location.search).get('screen') === 'admin' && S.me.admin ? admin() : home();
+    const screen = new URLSearchParams(location.search).get('screen');
+    if (screen === 'admin' && S.me.admin) return admin();
+    home();
+    if (screen === 'year') openGift();
   } catch (e) {
     $app.replaceChildren(h('div.empty', null, h('p', null, e.message || 'Не получилось загрузиться.'), h('button.gold', { onclick: boot }, 'Попробовать ещё раз')));
     console.error(e);

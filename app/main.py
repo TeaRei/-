@@ -38,7 +38,7 @@ async def run(cfg):
     try:
         posts = Posts(cfg, db, lambda *a: tg.send_post(bot, *a), lambda: tg.bot_name(bot),
                       lambda ch: tg.post_problem(bot, ch))
-        web = create_app(cfg, db, lambda price: tg.make_invoice(bot, price),
+        web = create_app(cfg, db, lambda price, kind="reading": tg.make_invoice(bot, price, kind),
                          lambda *a: tg.send_share(bot, *a), lambda: tg.bot_name(bot),
                          lambda ch, uid: tg.is_member(bot, ch, uid), lambda ch: tg.channel_problem(bot, ch), posts)
         tasks = [asyncio.create_task(serve(web, cfg)),

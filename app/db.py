@@ -28,6 +28,8 @@ CREATE INDEX IF NOT EXISTS awards_user ON awards(user_id, seen);
 CREATE TABLE IF NOT EXISTS posts(
   day TEXT NOT NULL, slot TEXT NOT NULL, kind TEXT NOT NULL, cards TEXT NOT NULL,
   status TEXT NOT NULL, created TEXT NOT NULL, UNIQUE(day, slot));
+CREATE TABLE IF NOT EXISTS yearly(
+  user_id INTEGER PRIMARY KEY, reading_id INTEGER NOT NULL, text TEXT NOT NULL DEFAULT '', created TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT NOT NULL);
 """
 
@@ -55,6 +57,9 @@ class DB:
                     "last_visit TEXT NOT NULL DEFAULT ''"):
             if col.split()[0] not in have:
                 self.c.execute("ALTER TABLE users ADD COLUMN " + col)
+        if "kind" not in [r["name"] for r in self.all("PRAGMA table_info(payments)")]:  # за что заплатили
+            self.c.execute("ALTER TABLE payments ADD COLUMN kind TEXT NOT NULL DEFAULT 'reading'")
+        self.c.execute("INSERT OR IGNORE INTO settings VALUES('year_price', '70'), ('year_on', '1')")
         from .tasks import Tasks  # здесь, потому что tasks сам использует этот модуль
         self.tasks = Tasks(self)
         self.c.execute("CREATE INDEX IF NOT EXISTS users_referrer ON users(referrer)")
@@ -146,15 +151,51 @@ class DB:
             "SELECT * FROM readings WHERE user_id=? AND (?=0 OR id<?) ORDER BY id DESC LIMIT ?",
             uid, before, before, limit)]
 
+    # --- новогодний подарок: расклад на год
+    def open_year(self, uid: int, cards: list) -> dict:
+        """Один расклад на человека. Все 12 карт сохраняются сразу, бесплатный расклад дня не тратится."""
+        with self.tx():
+            if not self.year(uid):
+                t = now().isoformat()
+                rid = self.c.execute(
+                    "INSERT INTO readings(user_id,spread,question,cards,source,created) VALUES(?,'year','',?,'gift',?)",
+                    (uid, json.dumps(cards), t)).lastrowid
+                self.c.execute("INSERT INTO yearly(user_id,reading_id,created) VALUES(?,?,?)", (uid, rid, t))
+        return self.reading(self.year(uid)["reading_id"], uid)
+
+    def year(self, uid: int):
+        """text: толкование февраля-декабря. Толкование января лежит в самом раскладе."""
+        return self.one("SELECT * FROM yearly WHERE user_id=?", uid)
+
+    def year_paid(self, uid: int) -> bool:
+        return bool(self.one("SELECT 1 x FROM payments WHERE user_id=? AND kind='year' AND refunded=0 LIMIT 1", uid))
+
+    def save_year_text(self, uid: int, text: str):
+        self.c.execute("UPDATE yearly SET text=? WHERE user_id=?", (text, uid))
+
+    def year_conf(self) -> dict:
+        s = {r["key"]: r["value"] for r in self.all("SELECT * FROM settings WHERE key IN ('year_price','year_on')")}
+        return {"price": int(s["year_price"]), "on": s["year_on"] == "1"}
+
+    def set_year_conf(self, price: int, on: bool):
+        with self.tx():
+            for k, v in (("year_price", price), ("year_on", int(on))):
+                self.c.execute("UPDATE settings SET value=? WHERE key=?", (str(v), k))
+
+    def year_stats(self) -> dict:
+        return self.one("""SELECT (SELECT COUNT(*) FROM yearly) opened, COUNT(DISTINCT user_id) paid,
+          COALESCE(SUM(stars),0) stars FROM payments WHERE kind='year' AND refunded=0""")
+
     # --- оплаты
-    def add_payment(self, charge_id: str, uid: int, stars: int) -> bool:
+    def add_payment(self, charge_id: str, uid: int, stars: int, kind: str = "reading") -> bool:
         """Повторное уведомление о той же оплате расклад второй раз не начислит."""
         with self.tx():
-            new = self.c.execute("INSERT OR IGNORE INTO payments(charge_id,user_id,stars,created) VALUES(?,?,?,?)",
-                                 (charge_id, uid, stars, now().isoformat())).rowcount
+            new = self.c.execute("INSERT OR IGNORE INTO payments(charge_id,user_id,stars,created,kind) VALUES(?,?,?,?,?)",
+                                 (charge_id, uid, stars, now().isoformat(), kind)).rowcount
             if new:
                 self.c.execute("INSERT OR IGNORE INTO users(id,created) VALUES(?,?)", (uid, now().isoformat()))
-                self.c.execute("UPDATE users SET credits=credits+1 WHERE id=?", (uid,))
+                if kind == "reading":  # годовой расклад открывает сама запись об оплате
+                    self.c.execute("UPDATE users SET credits=credits+1 WHERE id=?", (uid,))
         return bool(new)
 
     def payment(self, charge_id: str):
@@ -165,7 +206,7 @@ class DB:
             if self.c.execute("UPDATE payments SET refunded=1 WHERE charge_id=? AND refunded=0",
                               (charge_id,)).rowcount:
                 self.c.execute("UPDATE users SET credits=MAX(credits-1,0) WHERE id="
-                               "(SELECT user_id FROM payments WHERE charge_id=?)", (charge_id,))
+                               "(SELECT user_id FROM payments WHERE charge_id=? AND kind='reading')", (charge_id,))
 
     # --- админка
     @property

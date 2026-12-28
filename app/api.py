@@ -14,7 +14,7 @@ from . import llm, share
 from .auth import check_init_data
 from .config import ROOT
 from .db import NeedPayment
-from .deck import DECK, SPREADS, draw
+from .deck import DECK, SPREADS, YEAR, draw
 from .posts import KINDS, NotSent, clean_time
 from .tasks import clean_channel
 
@@ -30,6 +30,11 @@ class NewReading(BaseModel):
 
 class Price(BaseModel):
     price: int = Field(ge=1, le=10000)
+
+
+class YearConf(BaseModel):
+    price: int = Field(ge=1, le=10000)
+    on: bool
 
 
 class TokenPrices(BaseModel):
@@ -124,9 +129,26 @@ def create_app(cfg, db, make_invoice=None, send_share=None, bot_name=None,
 
     def me_view(uid: int, is_admin: bool) -> dict:
         u = db.user(uid)
-        return {"free": db.free_left(u), "credits": u["credits"], "price": db.price, "admin": is_admin}
+        return {"free": db.free_left(u), "credits": u["credits"], "price": db.price, "admin": is_admin,
+                "year": {**db.year_conf(), "opened": bool(db.year(uid)), "paid": db.year_paid(uid)}}
+
+    def year_view(r: dict) -> dict:
+        """Закрытые месяцы уходят в приложение без карт: подсмотреть их до оплаты нельзя."""
+        paid, rest = db.year_paid(r["user_id"]), db.year(r["user_id"])["text"]
+        first = llm.split_sections(r["text"], 1) if r["text"] else None
+        months = llm.split_sections(rest, len(r["cards"]) - 1) if paid and rest else None
+        return {"id": r["id"], "spread": r["spread"], "question": "", "created": r["created"], "paid": paid,
+                "cards": [c if paid or not i else {"position": c["position"], "locked": True}
+                          for i, c in enumerate(r["cards"])],
+                "first": first and {"text": first["cards"][0], "step": first["summary"]}, "months": months}
+
+    def shared(r: dict) -> dict:
+        """Из расклада на год показываем друзьям только январь."""
+        return {**r, "cards": r["cards"][:1]} if r["spread"] == "year" else r
 
     def view(r: dict) -> dict:
+        if r["spread"] == "year":
+            return year_view(r)
         out = {k: r[k] for k in ("id", "spread", "question", "cards", "created")}
         out["result"] = llm.split_sections(r["text"], len(r["cards"])) if r["text"] else None
         return out
@@ -141,7 +163,7 @@ def create_app(cfg, db, make_invoice=None, send_share=None, bot_name=None,
         db.tasks.visit(user["id"])
         return {"me": me_view(user["id"], user["admin"]), "share_link": await ref_link(user["id"]),
                 "invite_link": await ref_link(user["id"], "ref"), "tasks": db.tasks.list(user["id"]),
-                "news": db.tasks.take_news(user["id"]), "deck": DECK, "spreads": SPREADS,
+                "news": db.tasks.take_news(user["id"]), "deck": DECK, "spreads": SPREADS, "year_title": YEAR["title"],
                 "images": find_assets("cards", IMG_EXT),
                 "scene": {**scene, "video": find_assets("video", VIDEO_EXT).get("hands")}}
 
@@ -171,14 +193,22 @@ def create_app(cfg, db, make_invoice=None, send_share=None, bot_name=None,
                 r = db.reading(rid, user["id"])
                 if not r:
                     raise fail(404, "reading", "Расклад не найден.")
+                use = lambda u: db.add_usage(rid, cfg.ai_model, u)
+                year = r["spread"] == "year"
                 if not r["text"]:
                     try:
-                        text = await llm.interpret(cfg, r, lambda u: db.add_usage(rid, cfg.ai_model, u))
+                        text = await (llm.interpret_year(cfg, r, False, use) if year else llm.interpret(cfg, r, use))
                     except llm.LLMError:
                         raise fail(502, "llm", "Толкование не пришло. Карты сохранены, "
                                                "повторный запрос бесплатный.") from None
                     db.save_text(rid, text)
                     r["text"] = text
+                if year and db.year_paid(user["id"]) and not db.year(user["id"])["text"]:
+                    try:
+                        db.save_year_text(user["id"], await llm.interpret_year(cfg, r, True, use))
+                    except llm.LLMError:
+                        raise fail(502, "llm", "Толкование года не пришло. Оплата и карты сохранены, "
+                                               "повторный запрос бесплатный.") from None
                 return view(r)
         finally:
             if not lock.locked():
@@ -191,6 +221,7 @@ def create_app(cfg, db, make_invoice=None, send_share=None, bot_name=None,
             raise fail(404, "reading", "Расклад не найден.")
         if not r["text"]:
             raise fail(409, "no_text", "Сначала получи толкование, потом можно делиться.")
+        r = shared(r)
         link = await ref_link(user["id"])
         if not link or not send_share:
             raise fail(502, "share", "Не получилось подготовить сообщение.")
@@ -213,7 +244,7 @@ def create_app(cfg, db, make_invoice=None, send_share=None, bot_name=None,
         r = db.reading_any(int(rid))
         if not r or not bot_name:
             raise fail(404, "image", "Картинка не найдена.")
-        path = await asyncio.to_thread(share.cached, share_dir, r, await bot_name())
+        path = await asyncio.to_thread(share.cached, share_dir, shared(r), await bot_name())
         return FileResponse(path, media_type="image/jpeg")
 
     @app.get("/api/readings")
@@ -255,15 +286,39 @@ def create_app(cfg, db, make_invoice=None, send_share=None, bot_name=None,
             return {"link": None, "price": price}
         return {"link": await make_invoice(price), "price": price}
 
+    @app.post("/api/year")
+    async def open_year(user: dict = Depends(current_user)):
+        """Открывает подарок. Повторный вызов отдаёт тот же расклад."""
+        if not db.year(user["id"]) and not db.year_conf()["on"]:
+            raise fail(409, "year", "Подарок сейчас недоступен.")
+        return view(db.open_year(user["id"], draw("year")))
+
+    @app.post("/api/year/invoice")
+    async def year_invoice(user: dict = Depends(current_user)):
+        if not db.year(user["id"]):
+            raise fail(409, "year", "Сначала открой подарок.")
+        price = db.year_conf()["price"]
+        if db.year_paid(user["id"]):
+            return {"link": None, "price": price, "available": True}
+        if cfg.dev:
+            db.add_payment(f"dev-{db.stats()['payments'] + 1}", user["id"], price, "year")
+            return {"link": None, "price": price}
+        return {"link": await make_invoice(price, "year"), "price": price}
+
     @app.get("/api/admin/stats")
     async def stats(user: dict = Depends(admin)):
-        return {**db.stats(), "price": db.price, "token_prices": db.token_prices, "money": db.money(), "images": len(DECK.keys() & find_assets("cards", IMG_EXT).keys()),
+        return {**db.stats(), "price": db.price, "year": {**db.year_conf(), **db.year_stats()}, "token_prices": db.token_prices, "money": db.money(), "images": len(DECK.keys() & find_assets("cards", IMG_EXT).keys()),
                 "video": "hands" in find_assets("video", VIDEO_EXT)}
 
     @app.post("/api/admin/price")
     async def set_price(body: Price, user: dict = Depends(admin)):
         db.set_price(body.price)
         return {"price": db.price}
+
+    @app.post("/api/admin/year")
+    async def set_year(body: YearConf, user: dict = Depends(admin)):
+        db.set_year_conf(body.price, body.on)
+        return {**db.year_conf(), **db.year_stats()}
 
     @app.post("/api/admin/token-prices")
     async def set_token_prices(body: TokenPrices, user: dict = Depends(admin)):

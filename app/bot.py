@@ -11,7 +11,7 @@ from aiogram.types import (BotCommand, BufferedInputFile, InlineKeyboardButton, 
 from .posts import NotSent
 
 log = logging.getLogger("tarot.bot")
-PAYLOAD = "reading:1"
+PAYLOADS = {"reading": "reading:1", "year": "year:2027"}
 
 # Это Telegram показывает в пустом чате под заголовком «Что умеет этот бот?», ещё до /start
 DESCRIPTION = (
@@ -38,9 +38,11 @@ def balance_text(db, uid: int) -> str:
     return f"Бесплатный расклад вернётся в 00:00 по Москве, а сейчас расклад стоит {db.price} ⭐."
 
 
-async def make_invoice(bot: Bot, price: int) -> str:
+async def make_invoice(bot: Bot, price: int, kind: str = "reading") -> str:
+    title, about = {"reading": ("Расклад таро", "Один расклад с толкованием"),
+                    "year": ("Расклад на 2027 год", "Карты и толкование с февраля по декабрь")}[kind]
     return await bot.create_invoice_link(
-        title="Расклад таро", description="Один расклад с толкованием", payload=PAYLOAD,
+        title=title, description=about, payload=PAYLOADS[kind],
         provider_token="", currency="XTR", prices=[LabeledPrice(label="Расклад", amount=price)])
 
 
@@ -154,15 +156,21 @@ def build(cfg, db):
 
     @r.pre_checkout_query()
     async def pre_checkout(q: PreCheckoutQuery):
-        ok = q.currency == "XTR" and q.invoice_payload == PAYLOAD
-        await q.answer(ok=ok, error_message=None if ok else "Счёт устарел, открой расклад заново.")
+        error = None
+        if q.currency != "XTR" or q.invoice_payload not in PAYLOADS.values():
+            error = "Счёт устарел, открой расклад заново."
+        elif q.invoice_payload == PAYLOADS["year"] and db.year_paid(q.from_user.id):
+            error = "Расклад на год у тебя уже открыт, платить второй раз не нужно."
+        await q.answer(ok=error is None, error_message=error)
 
     @r.message(F.successful_payment)
     async def paid(m: Message):
         p = m.successful_payment
-        if db.add_payment(p.telegram_payment_charge_id, m.from_user.id, p.total_amount):
-            await m.answer(f"Оплата прошла, расклад твой.\nНомер платежа: {p.telegram_payment_charge_id}",
-                           reply_markup=open_kb("Сделать расклад"))
+        year = p.invoice_payload == PAYLOADS["year"]
+        if db.add_payment(p.telegram_payment_charge_id, m.from_user.id, p.total_amount, "year" if year else "reading"):
+            await m.answer(("Оплата прошла, все месяцы 2027 года открыты." if year else "Оплата прошла, расклад твой.")
+                           + f"\nНомер платежа: {p.telegram_payment_charge_id}",
+                           reply_markup=open_kb("Открыть расклад на год", "?screen=year") if year else open_kb("Сделать расклад"))
 
     @r.message(F.chat.type == "private")
     async def other(m: Message):
