@@ -9,6 +9,7 @@ from dotenv import load_dotenv
 ROOT = Path(__file__).resolve().parent.parent
 AI_URL = "https://api.proxyapi.ru/v1"
 AI_MODEL = "deepseek/deepseek-v4-flash"
+GROUP = "Rasklad_Taro_Bot_Free"  # здесь бот убирает «вступил в группу» и «покинул группу»
 
 
 class ConfigError(Exception):
@@ -29,6 +30,7 @@ class Config:
     port: int
     db_path: Path
     dev: bool
+    group: str = ""
 
 
 def env(name: str, default: str = "") -> str:
@@ -67,6 +69,13 @@ def _host() -> str:
     return host
 
 
+def _group() -> str:
+    raw = re.sub(r"^(https?://)?t\.me/|^@", "", env("GROUP_USERNAME", GROUP)).rstrip("/")
+    if not re.fullmatch(r"[A-Za-z][A-Za-z0-9_]{3,31}", raw):
+        raise ConfigError(f"GROUP_USERNAME: нужно имя группы, например {GROUP}. Сейчас: «{raw}».")
+    return raw
+
+
 def load() -> Config:
     load_dotenv(ROOT / ".env")
     dev = env("DEV_MODE", "0") == "1"
@@ -99,4 +108,5 @@ def load() -> Config:
         port=_int("PORT", "8080", 1, 65535),
         db_path=ROOT / env("DB_PATH", "data/tarot.db"),
         dev=dev,
+        group=_group(),
     )

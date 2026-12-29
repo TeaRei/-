@@ -46,7 +46,7 @@ async def run(cfg):
         # Описание и кнопка ставятся параллельно, чтобы не задерживать запуск
         texts = asyncio.create_task(tg.setup(bot, cfg))
         # Если упала одна половина, останавливаем обе: хостинг перезапустит процесс целиком
-        side = [texts, asyncio.create_task(posts.run())]
+        side = [texts, asyncio.create_task(posts.run()), asyncio.create_task(tg.check_group(bot, cfg.group))]
         done, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
         tasks += side
         for t in done:

@@ -1,4 +1,5 @@
 """Telegram-бот: приветствие, кнопка мини-аппа, оплата Stars, возвраты."""
+import asyncio
 import logging
 import re
 
@@ -112,6 +113,43 @@ async def post_problem(bot: Bot, channel: str):
     return None
 
 
+def is_join_or_leave(m, group: str) -> bool:
+    """Строчка «вступил в группу» или «покинул группу» именно в нашей группе."""
+    name = getattr(m.chat, "username", None) or ""
+    return name.lower() == group.lower() and bool(
+        getattr(m, "new_chat_members", None) or getattr(m, "left_chat_member", None))
+
+
+async def sweep(m) -> bool:
+    """Удаляет служебную строчку. Неудача попадает в лог, но боту не мешает."""
+    for attempt in range(2):
+        try:
+            await m.delete()
+            return True
+        except TelegramRetryAfter as e:  # вступило сразу много людей
+            if attempt or e.retry_after > 60:
+                break
+            await asyncio.sleep(e.retry_after)
+        except Exception as e:
+            log.warning("Не удалил сообщение о входе или выходе: %s. Проверь, что бот админ группы "
+                        "с правом «Удаление сообщений».", e)
+            return False
+    log.warning("Telegram просит подождать, одно сообщение о входе или выходе осталось в группе.")
+    return False
+
+
+async def check_group(bot: Bot, group: str):
+    """При запуске пишет в лог, сможет ли бот убирать служебные сообщения."""
+    try:
+        me = await bot.get_chat_member(chat_id="@" + group, user_id=bot.id)
+    except Exception as e:
+        return log.warning("Уборка в группе: бот не видит @%s (%s). Добавь его туда админом.", group, e)
+    if me.status == "administrator" and getattr(me, "can_delete_messages", False):
+        log.info("Уборка в группе @%s работает.", group)
+    else:
+        log.warning("Уборка в группе @%s не работает: сделай бота админом с правом «Удаление сообщений».", group)
+
+
 def build(cfg, db):
     bot, dp, r = Bot(cfg.bot_token), Dispatcher(), Router()
     dp.include_router(r)
@@ -119,6 +157,10 @@ def build(cfg, db):
     def open_kb(text: str, hash_: str = ""):
         return InlineKeyboardMarkup(inline_keyboard=[[
             InlineKeyboardButton(text=text, web_app=WebAppInfo(url=cfg.webapp_url + "/" + hash_))]])
+
+    @r.message(lambda m: is_join_or_leave(m, cfg.group))
+    async def tidy(m: Message):
+        await sweep(m)
 
     @r.message(CommandStart())
     async def start(m: Message, command: CommandObject):
